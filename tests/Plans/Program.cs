@@ -27,6 +27,12 @@ Check(Codex("""{"plan_type":"pro"}""") is { PlanLabel: "Pro", CodexPro: true }, 
 Check(Codex("""{"plan_type":"prolite"}""").PlanLabel == "Pro Lite", "Codex Pro Lite remains distinct");
 Check(Codex("""{"plan_type":"future"}""").PlanLabel is null, "Unknown Codex plan stays unknown");
 Check(Codex("{}").PlanLabel is null, "Missing Codex plan stays unknown");
+Check(Codex("""{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":2592000,"reset_at":1799812281},"secondary_window":null}}""")
+    is { FiveHour: null, Weekly.Remaining: 100, SecondaryLabel: "월간", PlanLabel: "Free", CodexPro: false },
+    "Codex Free 30-day window is shown as monthly quota");
+Check(Codex("""{"rate_limit":{"primary_window":{"used_percent":31,"limit_window_seconds":604800},"secondary_window":{"used_percent":1,"limit_window_seconds":18000}}}""")
+    is { FiveHour.Remaining: 99, Weekly.Remaining: 69, PrimaryLabel: null, SecondaryLabel: null },
+    "Codex 5-hour and weekly windows keep default labels");
 Check(Claude("""{"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}""") == "Max 20x", "Claude explicit Max tier");
 Check(Claude("""{"subscriptionType":"max"}""") == "Max", "Claude Max without multiplier does not guess");
 Check(Claude("""{"subscriptionType":"pro"}""") == "Pro", "Claude Pro metadata");
@@ -64,6 +70,31 @@ finally
     // Only the randomly named synthetic fixture directory created above is removed.
     Directory.Delete(directory, true);
 }
+string codexDirectory = Path.Combine(Path.GetTempPath(), "AIUsageMonitor-codex-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(codexDirectory);
+string? originalCodexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+try
+{
+    File.WriteAllText(Path.Combine(codexDirectory, "auth.json"),
+        """{"tokens":{"access_token":"synthetic-token","account_id":"synthetic-account"}}""");
+    Environment.SetEnvironmentVariable("CODEX_HOME", codexDirectory);
+    var codexHandler = new SequenceHandler(
+        """{"plan_type":"prolite","rate_limit":{"primary_window":{"used_percent":4,"limit_window_seconds":604800},"secondary_window":null}}""",
+        """{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":86400},"secondary_window":null}}""");
+    using var codexClient = new HttpClient(codexHandler);
+    using var codexSource = new UsageSource(false, codexClient);
+    await codexSource.TickAsync(true);
+    Check(codexSource.Data is { PlanLabel: "Pro Lite", Weekly.Remaining: 96 }, "Codex synthetic paid snapshot is read");
+    await codexSource.TickAsync(true);
+    Check(codexSource.Failed && codexSource.Data is null && codexSource.Status == "한도 정보 없음",
+        "Codex response without known windows clears the previous plan snapshot");
+}
+finally
+{
+    Environment.SetEnvironmentVariable("CODEX_HOME", originalCodexHome);
+    // Only the randomly named synthetic fixture directory created above is removed.
+    Directory.Delete(codexDirectory, true);
+}
 Console.WriteLine($"RESULT failed={failed}");
 return failed == 0 ? 0 : 1;
 
@@ -73,6 +104,16 @@ sealed class SyntheticUsageHandler : HttpMessageHandler
         Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
             Content = new StringContent("""{"five_hour":{"utilization":20}}""")
+        });
+}
+
+sealed class SequenceHandler(params string[] bodies) : HttpMessageHandler
+{
+    private int index;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(bodies[Math.Min(index++, bodies.Length - 1)])
         });
 }
 

@@ -241,7 +241,7 @@ internal sealed partial class MonitorForm : Form
     {
         var codex = sources[0];
         if (codex.Data is { } d && !codex.Failed)
-            compactCodex = d.CodexPro && d.FiveHour is null && d.Weekly is not null;
+            compactCodex = (d.CodexPro || d.SecondaryLabel == "월간") && d.FiveHour is null && d.Weekly is not null;
     }
 
     internal void ToggleLayout()

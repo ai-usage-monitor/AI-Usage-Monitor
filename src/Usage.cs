@@ -138,7 +138,7 @@ internal static class UsageParser
             ParseWindow(Property(root, "seven_day"), "utilization", "resets_at", false), timestamp,
             PlanLabel: ClaudeResponsePlan(root), Scoped: ClaudeScopedWeekly(root));
         var limits = Property(root, "rate_limit");
-        Quota? five = null, week = null;
+        Quota? five = null, week = null, month = null;
         foreach (var key in new[] { "primary_window", "secondary_window" })
         {
             var window = Property(limits, key);
@@ -147,6 +147,14 @@ internal static class UsageParser
             var quota = ParseWindow(window, "used_percent", "reset_at", true);
             if (duration == 18000) five = quota;
             if (duration == 604800) week = quota;
+            // The Free plan reports a single 30-day window instead of 5-hour and weekly ones.
+            if (duration == 2592000) month = quota;
+        }
+        string? secondaryLabel = null;
+        if (week is null && month is not null)
+        {
+            week = month;
+            secondaryLabel = "월간";
         }
         var plan = Property(root, "plan_type");
         string? planType = plan.ValueKind == JsonValueKind.String ? plan.GetString()?.ToLowerInvariant() : null;
@@ -164,8 +172,8 @@ internal static class UsageParser
             "edu" => "Edu",
             _ => null
         };
-        return new Snapshot(five, week, timestamp, CodexPro: planType is "pro" or "prolite" or "promax",
-            PlanLabel: planLabel);
+        return new Snapshot(five, week, timestamp, SecondaryLabel: secondaryLabel,
+            CodexPro: planType is "pro" or "prolite" or "promax", PlanLabel: planLabel);
     }
 }
 
@@ -740,8 +748,13 @@ internal sealed class UsageSource : IDisposable
             if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"조회 실패 ({(int)response.StatusCode})");
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
             var snapshot = UsageParser.Parse(json.RootElement, Claude, DateTimeOffset.UtcNow);
-            if (snapshot.FiveHour is null && snapshot.Weekly is null) throw new InvalidOperationException("한도 정보 없음");
             cancellation.ThrowIfCancellationRequested();
+            if (snapshot.FiveHour is null && snapshot.Weekly is null)
+            {
+                // A successful answer without known windows means the earlier plan and quota are no longer current.
+                Data = null;
+                throw new InvalidOperationException("한도 정보 없음");
+            }
             Data = snapshot;
             Failed = false;
             Status = "자동 갱신";
