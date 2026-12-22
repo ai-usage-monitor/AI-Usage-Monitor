@@ -32,17 +32,10 @@ internal static class PremiumPaletteChecks
             check(!Premium(ServiceKind.Gemini, Data("Google AI Ultra", true)), "Gemini 등급은 이번 프리미엄 팔레트 대상 아님");
         }
         var proFill = typeof(MonitorForm).GetMethod("ProFill", flags)!;
-        Color[] Palette(bool low)
-        {
-            object[] args = proFill.GetParameters().Length == 5
-                ? new object[] { 0f, 0f, 198f, MonitorForm.RemainingColor(100, false), low }
-                : new object[] { 0f, 0f, 198f, MonitorForm.RemainingColor(100, false) };
-            using var brush = (LinearGradientBrush)proFill.Invoke(null, args)!;
-            return brush.InterpolationColors.Colors;
-        }
-        var full = Palette(false);
-        var low = Palette(true);
-        check(full.Select(c => c.ToArgb()).SequenceEqual(low.Select(c => c.ToArgb())), "프리미엄 잔량 20% 이하에서도 100% 무지개 팔레트 유지");
+        // 다섯 번째 인자는 1.3.13에서 추가된 진홍(모델별 한도) 여부다. 잔량별 무지개 유지는 아래에서 실제로 그려 확인한다.
+        Color[] full;
+        using (var brush = (LinearGradientBrush)proFill.Invoke(null, new object[] { 0f, 0f, 198f, MonitorForm.RemainingColor(100, false), false })!)
+            full = brush.InterpolationColors.Colors;
         check(full.Length >= 5 && full.Any(c => c.B > 200 && c.R < 150)
             && full.Any(c => c.R > 200 && c.B > 200), "프리미엄 팔레트 청록·보라·분홍 유지");
         foreach (bool claude in new[] { false, true })
@@ -84,7 +77,7 @@ internal static class PremiumPaletteChecks
     private static Snapshot Data(string plan, bool codexPro = false) => new(null, null, DateTimeOffset.UtcNow, CodexPro: codexPro, PlanLabel: plan);
 
     private static readonly MethodInfo drawQuota = typeof(MonitorForm).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
-        .Single(method => method.Name == "DrawQuota" && method.GetParameters().Length == 9);
+        .Single(method => method.Name == "DrawQuota" && method.GetParameters().Length == 11);
 
     private static Bitmap Render(MonitorForm form, MonitorSettings settings, ServiceKind kind, bool premium, int remaining, bool effects, double time)
     {
@@ -93,7 +86,7 @@ internal static class PremiumPaletteChecks
         var bitmap = new Bitmap(210, 50);
         using var graphics = Graphics.FromImage(bitmap);
         graphics.Clear(Color.FromArgb(32, 38, 46));
-        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 200, premium });
+        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 200, premium, false, false });
         return bitmap;
     }
 

@@ -6,6 +6,7 @@ namespace UsageMonitor;
 internal static class Program
 {
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
     [STAThread]
     private static void Main(string[] args)
     {
@@ -26,9 +27,18 @@ internal static class Program
         using var claudeSources = new SourceGroup(claudes);
         var claude = claudes[0];
         using var gemini = new UsageSource(ServiceKind.Gemini);
-        string mutexName = args.Length == 2 && args[0] == "--watch-test" ? "Local\\HaneulAiUsageMonitorVerification" : "Local\\HaneulAiUsageMonitor";
+        // --from-3d: 3D 사무실 앱이 '바로 줄이기'로 실행할 때 붙는 인자. 별도 동작 없이 일반 실행과 같다.
+        bool watchTest = args.Length == 2 && args[0] == "--watch-test";
+        string mutexName = watchTest ? "Local\\AiUsageMonitorAppVerification" : "Local\\AiUsageMonitorApp";
         using var instance = new Mutex(true, mutexName, out bool first);
-        if (!first) return;
+        if (!first)
+        {
+            // 이미 떠 있으면(트레이 포함) 기존 창을 복원하고 앞으로 가져오도록 알린다.
+            if (!watchTest && EventWaitHandle.TryOpenExisting(ShowSignalName, out var existing))
+                using (existing) { AllowSetForegroundWindow(-1); existing.Set(); }
+            return;
+        }
+        using var showSignal = watchTest ? null : new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
         using var form = new MonitorForm(codex, claude, settings: args.Length == 2 && args[0] == "--watch-test" ? new MonitorSettings() : null, gemini: gemini,
             additionalClaude: claudes.Skip(1).ToArray());
         if (args.Length == 2 && args[0] == "--watch-test")
@@ -66,8 +76,18 @@ internal static class Program
             form.Shown += (_, _) => checkTimer.Start();
             form.FormClosed += (_, _) => checkTimer.Dispose();
         }
+        RegisteredWaitHandle? showWait = null;
+        if (showSignal is not null)
+            showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) =>
+            {
+                try { if (form.IsHandleCreated && !form.IsDisposed) form.BeginInvoke(form.ShowFromAnotherInstance); }
+                catch (InvalidOperationException) { }
+            }, null, Timeout.Infinite, false);
         Application.Run(form);
+        showWait?.Unregister(null);
     }
+
+    private const string ShowSignalName = "Local\\AiUsageMonitorAppShow";
 
     private sealed class SourceGroup(UsageSource[] sources) : IDisposable
     {

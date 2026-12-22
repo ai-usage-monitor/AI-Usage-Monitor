@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>AI Usage Monitor</AssemblyName>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
-    <Version>1.3.13</Version>
+    <Version>1.3.14</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -22,6 +22,7 @@
     <EmbeddedResource Include="Assets\Gpt.png" LogicalName="GptLogo.png" />
     <EmbeddedResource Include="Assets\Claude.png" LogicalName="ClaudeLogo.png" />
     <EmbeddedResource Include="Assets\Gemini.png" LogicalName="GeminiLogo.png" />
+    <EmbeddedResource Include="Assets\Office3dIntro.jpg" LogicalName="Office3dIntro.jpg" />
     <EmbeddedResource Include="Assets\DuckWalkSheet.png" LogicalName="DuckWalkSheet.png" />
     <EmbeddedResource Include="Assets\ChubbyBabyPenguin.gif" LogicalName="ChubbyBabyPenguin.gif" />
     <EmbeddedResource Include="Assets\BabyPenguin.gif" LogicalName="BabyPenguin.gif" />

@@ -10,7 +10,7 @@ namespace UsageMonitor;
 internal sealed record UpdateRelease(Version Version, Uri DownloadUrl, string Sha256, long Size, string ReleaseNotes = "")
 {
     internal string VersionText => Version.ToString(3);
-    internal Uri ReleasePage => new($"https://github.com/zqxw116/AI-Usage-Monitor/releases/tag/v{Version.ToString(3)}");
+    internal Uri ReleasePage => new($"https://github.com/ai-usage-monitor/AI-Usage-Monitor/releases/tag/v{Version.ToString(3)}");
 }
 
 internal static class AppUpdater
@@ -20,17 +20,17 @@ internal static class AppUpdater
 
     internal static async Task<UpdateRelease?> GetCurrentReleaseAsync(HttpClient http, Version current, CancellationToken cancellation)
     {
-        var release = await FetchReleaseAsync(http, "https://api.github.com/repos/zqxw116/AI-Usage-Monitor/releases/tags/v" + current.ToString(3), new Version(0, 0, 0), cancellation);
+        var release = await FetchReleaseAsync(http, "https://api.github.com/repos/ai-usage-monitor/AI-Usage-Monitor/releases/tags/v" + current.ToString(3), new Version(0, 0, 0), cancellation);
         return release?.Version == current ? release : null;
     }
 
     internal static bool SamePayload(UpdateRelease? first, UpdateRelease second) => first is not null &&
         first.Version == second.Version && first.DownloadUrl == second.DownloadUrl && first.Size == second.Size &&
         first.Sha256.Equals(second.Sha256, StringComparison.OrdinalIgnoreCase);
-    private const string Repository = "https://github.com/zqxw116/AI-Usage-Monitor";
+    private const string Repository = "https://github.com/ai-usage-monitor/AI-Usage-Monitor";
     private const string AssetName = "AI-Usage-Monitor-win-x64.exe";
     private const long MaximumSize = 500_000_000;
-    private static readonly HttpClient Http = CreateHttp();
+    internal static readonly HttpClient Http = CreateHttp();
     internal static Version CurrentVersion
     {
         get
@@ -48,9 +48,13 @@ internal static class AppUpdater
     }
 
     internal static Task<UpdateRelease?> CheckAsync(CancellationToken cancellation = default) =>
-        FetchReleaseAsync(Http, "https://api.github.com/repos/zqxw116/AI-Usage-Monitor/releases/latest", CurrentVersion, cancellation);
+        FetchReleaseAsync(Http, "https://api.github.com/repos/ai-usage-monitor/AI-Usage-Monitor/releases/latest", CurrentVersion, cancellation);
 
-    private static async Task<UpdateRelease?> FetchReleaseAsync(HttpClient http, string url, Version current, CancellationToken cancellation)
+    private static async Task<UpdateRelease?> FetchReleaseAsync(HttpClient http, string url, Version current, CancellationToken cancellation) =>
+        await GetReleaseJsonAsync(http, url, cancellation) is { } json ? ParseRelease(json, current) : null;
+
+    /// <summary>공개 릴리스 정보(JSON). 릴리스가 없으면 null.</summary>
+    internal static async Task<string?> GetReleaseJsonAsync(HttpClient http, string url, CancellationToken cancellation)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
@@ -61,7 +65,7 @@ internal static class AppUpdater
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(1_000_000, timeout.Token);
-        return ParseRelease(await response.Content.ReadAsStringAsync(timeout.Token), current);
+        return await response.Content.ReadAsStringAsync(timeout.Token);
     }
 
     internal static UpdateRelease? ParseRelease(string json, Version current)
@@ -147,7 +151,7 @@ internal static class AppUpdater
         }
     }
 
-    internal static async Task DownloadAsync(HttpClient http, UpdateRelease release, string destination, CancellationToken cancellation)
+    internal static async Task DownloadAsync(HttpClient http, UpdateRelease release, string destination, CancellationToken cancellation, Action<long>? received = null)
     {
         try
         {
@@ -180,6 +184,7 @@ internal static class AppUpdater
                         if (total > release.Size) throw new InvalidDataException("업데이트 파일이 예상 크기를 초과했습니다.");
                         hash.AppendData(buffer, 0, count);
                         await output.WriteAsync(buffer.AsMemory(0, count), cancellation);
+                        received?.Invoke(total);
                     }
                     if (total != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("업데이트 파일의 SHA256 검증에 실패했습니다.");

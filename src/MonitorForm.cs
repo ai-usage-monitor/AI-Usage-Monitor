@@ -193,6 +193,11 @@ internal sealed partial class MonitorForm : Form
                 var box = ButtonBounds(noticeButton);
                 Invalidate(Rectangle.Ceiling(new RectangleF(box.X * sx, box.Y * sy, box.Width * sx, box.Height * sy)));
             }
+            if (Office3dButtonBlinks)
+            {
+                var box = ButtonBounds(Office3dButton);
+                Invalidate(Rectangle.Ceiling(new RectangleF(box.X * sx, box.Y * sy, box.Width * sx, box.Height * sy)));
+            }
             if (this.settings.VisualEffects || sources.Any(source => RefreshSpinActive(source)))
             {
                 foreach (var panel in Panels())
@@ -440,7 +445,7 @@ internal sealed partial class MonitorForm : Form
     private bool HitInsideCharacter(PointF point)
     {
         if (CharacterVisitActive || !settings.CharacterDisplay.HasFlag(CharacterDisplay.Inside)) return false;
-        for (int button = toolsExpanded ? 0 : 8; button < 9; button++)
+        for (int button = toolsExpanded ? 0 : 8; button <= Office3dButton; button++)
             if (ButtonBounds(button).Contains(point)) return false;
         var pose = orange.PoseAt(orangeDistance, DesignSize);
         return orange.HitTestSprite(point, pose.Center, pose.Angle, characterAnimationTime, orange.Height(DesignSize), mirrorX: trackReverse,
@@ -523,7 +528,7 @@ internal sealed partial class MonitorForm : Form
 
     private async Task UpdateAppAsync(bool automatic = false)
     {
-        if (updatingApp) return;
+        if (updatingApp || (automatic && Office3dInstalling)) return; // 3D 설치 중에 앱이 꺼지지 않게 다음 확인으로 미룬다.
         updatingApp = true;
         if (connections is { IsDisposed: false }) connections.SetUpdateStatus("확인 중…");
         try
@@ -781,16 +786,19 @@ internal sealed partial class MonitorForm : Form
             DrawButton(g, 6, "", false);
             DrawButton(g, 7, "", connections is { IsDisposed: false });
         }
+        RefreshOffice3dPath();
+        DrawButton(g, Office3dButton, Office3dAvailable ? "" : "3D", false);
         DrawButton(g, 8, "", toolsExpanded);
         var menu = ButtonBounds(8);
+        float menuMiddle = menu.Y + menu.Height / 2;
         using (var icon = new Pen(BlinkingNoticeButton == 8 ? NoticeInk : LabelColor, 1.5f))
         {
             if (toolsExpanded)
             {
-                g.DrawLine(icon, menu.X + 8, menu.Y + 14, menu.X + 14, menu.Y + 20);
-                g.DrawLine(icon, menu.X + 14, menu.Y + 20, menu.X + 8, menu.Y + 26);
+                g.DrawLine(icon, menu.X + 8, menuMiddle - 6, menu.X + 14, menuMiddle);
+                g.DrawLine(icon, menu.X + 14, menuMiddle, menu.X + 8, menuMiddle + 6);
             }
-            else for (int line = 0; line < 3; line++) g.DrawLine(icon, menu.X + 6, menu.Y + 14 + line * 5, menu.X + 16, menu.Y + 14 + line * 5);
+            else for (int line = 0; line < 3; line++) g.DrawLine(icon, menu.X + 6, menuMiddle - 6 + line * 5, menu.X + 16, menuMiddle - 6 + line * 5);
         }
         using var border = new Pen(Color.White, 3);
         g.DrawRectangle(border, 1.5f, 1.5f, size.Width - 3, size.Height - 3);
@@ -798,7 +806,9 @@ internal sealed partial class MonitorForm : Form
 
     internal RectangleF ButtonBounds(int button)
     {
-        if (button == 8) return new RectangleF(DesignSize.Width - MenuWidth + 4, 5, 22, 40);
+        // 메뉴 칸(30px)을 위·아래로 나눠 위는 3D 사무실(9), 아래는 목록 펼치기(8). 창 크기는 그대로다.
+        if (button == Office3dButton) return new RectangleF(DesignSize.Width - MenuWidth + 4, 5, 22, 18);
+        if (button == 8) return new RectangleF(DesignSize.Width - MenuWidth + 4, 27, 22, 18);
         int toolsX = DesignSize.Width - ToolsWidth;
         return new RectangleF(toolsX + 5 + (button >= 6 ? 3 : button % 3) * 22, button < 3 || button == 6 ? 5 : 27, 18, 18);
     }
@@ -806,12 +816,22 @@ internal sealed partial class MonitorForm : Form
     private void DrawButton(Graphics g, int button, string label, bool active)
     {
         var area = ButtonBounds(button);
-        bool notice = BlinkingNoticeButton == button;
+        bool notice = BlinkingNoticeButton == button || (button == Office3dButton && Office3dButtonBlinks);
         using var background = new SolidBrush(active ? Color.FromArgb(51, 81, 72) : Color.FromArgb(36, 43, 51));
         using var outline = new Pen(notice ? NoticeInk : button is 2 or 5 ? Color.FromArgb(166, 119, 81) : active ? Color.FromArgb(112, 181, 156) : Color.FromArgb(73, 88, 102));
         g.FillRectangle(background, area);
         g.DrawRectangle(outline, area.X, area.Y, area.Width, area.Height);
         Color ink = notice ? NoticeInk : active ? Color.FromArgb(160, 224, 194) : LabelColor;
+        if (button == Office3dButton && Office3dAvailable)
+        {
+            // ⤢: 글꼴에 없을 수 있어 선으로 그린다.
+            float cx = area.X + area.Width / 2, cy = area.Y + area.Height / 2;
+            using var arrow = new Pen(ink, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLine(arrow, cx - 4.5f, cy + 4.5f, cx + 4.5f, cy - 4.5f);
+            g.DrawLines(arrow, new PointF[] { new(cx + .5f, cy - 4.5f), new(cx + 4.5f, cy - 4.5f), new(cx + 4.5f, cy - .5f) });
+            g.DrawLines(arrow, new PointF[] { new(cx - .5f, cy + 4.5f), new(cx - 4.5f, cy + 4.5f), new(cx - 4.5f, cy + .5f) });
+            return;
+        }
         if (button is not (0 or 6 or 7))
         {
             if (label.Length > 0) DrawText(g, label, buttonFont, ink, area, true);
@@ -1148,7 +1168,7 @@ internal sealed partial class MonitorForm : Form
             return;
         }
         int button = -1;
-        for (int i = toolsExpanded ? 0 : 8; i < 9; i++) if (ButtonBounds(i).Contains(point)) { button = i; break; }
+        for (int i = toolsExpanded ? 0 : 8; i <= Office3dButton; i++) if (ButtonBounds(i).Contains(point)) { button = i; break; }
         var source = Panels().FirstOrDefault(p => p.Bounds.Contains((int)point.X, (int)point.Y)).Source;
         int service = source is null ? -1 : (int)source.Kind;
         int part = button >= 0 ? button + 3 : service;
@@ -1158,7 +1178,7 @@ internal sealed partial class MonitorForm : Form
         hoverPart = part;
         if (button >= 0)
         {
-            tooltip.SetToolTip(this, button switch { 0 => TopMost ? "최상단 고정 해제" : "최상단 고정", 1 => vertical ? "가로 모드로 전환" : "세로 모드로 전환", 2 => "캐릭터 크기 키우기", 3 => "종료", 4 => "트레이로 숨기기", 5 => "캐릭터 크기 줄이기", 6 => "캐릭터 선택", 7 => "정보", _ => toolsExpanded ? "버튼 목록 접기" : "버튼 목록 펼치기" });
+            tooltip.SetToolTip(this, button switch { 0 => TopMost ? "최상단 고정 해제" : "최상단 고정", 1 => vertical ? "가로 모드로 전환" : "세로 모드로 전환", 2 => "캐릭터 크기 키우기", 3 => "종료", 4 => "트레이로 숨기기", 5 => "캐릭터 크기 줄이기", 6 => "캐릭터 선택", 7 => "정보", Office3dButton => Office3dAvailable ? "3D 사무실 열기" : "3D 사무실 소개·설치", _ => toolsExpanded ? "버튼 목록 접기" : "버튼 목록 펼치기" });
             return;
         }
         tooltip.SetToolTip(this, source is null || point.X >= ServiceAreaWidth ? "" : "아이콘 클릭: 연결 새로고침");
@@ -1171,10 +1191,10 @@ internal sealed partial class MonitorForm : Form
         if (e.Button != MouseButtons.Left) return;
         var point = LogicalPoint(e.Location);
         if (HitInsideCharacter(point)) { BeginCharacterPress(PointToScreen(e.Location), fromOutside: false); return; }
-        for (int i = toolsExpanded ? 0 : 8; i < 9; i++)
+        for (int i = toolsExpanded ? 0 : 8; i <= Office3dButton; i++)
         {
             if (!ButtonBounds(i).Contains(point)) continue;
-            switch (i) { case 0: TogglePin(); break; case 1: ToggleLayout(); break; case 2: ChangeOrangeSize(4); break; case 3: Close(); break; case 4: HideToTray(); break; case 5: ChangeOrangeSize(-4); break; case 6: characterMenu.Show(this, new Point(e.X, e.Y)); break; case 7: ShowConnections(acknowledgeUpdate: true); break; case 8: ToggleTools(); break; }
+            switch (i) { case 0: TogglePin(); break; case 1: ToggleLayout(); break; case 2: ChangeOrangeSize(4); break; case 3: Close(); break; case 4: HideToTray(); break; case 5: ChangeOrangeSize(-4); break; case 6: characterMenu.Show(this, new Point(e.X, e.Y)); break; case 7: ShowConnections(acknowledgeUpdate: true); break; case 8: ToggleTools(); break; case Office3dButton: UseOffice3dButton(); break; }
             return;
         }
         foreach (var panel in Panels())
@@ -1196,6 +1216,7 @@ internal sealed partial class MonitorForm : Form
             if (!IsDisposed) { updateLifetime.Cancel(); updateLifetime.Dispose(); }
             timer.Dispose(); tooltip.Dispose();
             connections?.Close();
+            office3dIntro?.Close();
             outsideCharacter?.Dispose();
             snapPreview?.Dispose();
             orangeTimer.Dispose(); orangeClock.Stop(); orange.Dispose();

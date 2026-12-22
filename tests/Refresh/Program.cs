@@ -61,6 +61,12 @@ internal static class Program
             InfoViewChecks.Run(args[1], Check);
             return failed == 0 ? 0 : 1;
         }
+        if (args.Length == 2 && args[0] == "--office3d-view")
+        {
+            Directory.CreateDirectory(args[1]);
+            Office3dIntroChecks.Run(args[1], Check, args[1]);
+            return failed == 0 ? 0 : 1;
+        }
         if (args.SequenceEqual(new[] { "--claude-desktop-watch" }))
             return WatchDesktopAsync().GetAwaiter().GetResult();
         if (args.SequenceEqual(new[] { "--claude-desktop-diagnostic" }))
@@ -103,6 +109,7 @@ internal static class Program
             PremiumPaletteChecks.Run(Check);
             InfoViewChecks.Run(directory, Check);
             UpdateNoticeViewChecks.Run(directory, Check);
+            Office3dIntroChecks.Run(directory, Check);
             ResponsivenessChecks.Run(Check);
             CharacterDisplayChecks.Run(directory, Check);
             CharacterVisitChecks.Run(Check);

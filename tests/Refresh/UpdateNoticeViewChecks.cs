@@ -8,7 +8,7 @@ internal static class UpdateNoticeViewChecks
         const string notes = "글자 확대 품질 개선\n\n- 로그인 갱신 안정화\n- 무지개 팔레트 유지\n원문 링크: https://example.com/release-note";
         var version = AppUpdater.CurrentVersion;
         var release = new UpdateRelease(version,
-            new Uri($"https://github.com/zqxw116/AI-Usage-Monitor/releases/download/v{version.ToString(3)}/AI-Usage-Monitor-win-x64.exe"),
+            new Uri($"https://github.com/ai-usage-monitor/AI-Usage-Monitor/releases/download/v{version.ToString(3)}/AI-Usage-Monitor-win-x64.exe"),
             new string('a', 64), 1234, notes);
         check(UpdateNoticeStore.Save(release, noticeDirectory), "합성 현재 버전 업데이트 공지 저장");
         var notice = UpdateNoticeStore.LoadForCurrentVersion(version, noticeDirectory);

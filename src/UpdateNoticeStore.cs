@@ -74,7 +74,7 @@ internal static class UpdateNoticeStore
                 !root.TryGetProperty("url", out var url) || url.ValueKind != JsonValueKind.String ||
                 !root.TryGetProperty("read", out var read) || read.ValueKind is not JsonValueKind.True and not JsonValueKind.False) return null;
             string notes = notesValue.GetString()!;
-            string expected = $"https://github.com/zqxw116/AI-Usage-Monitor/releases/tag/v{version.ToString(3)}";
+            string expected = $"https://github.com/ai-usage-monitor/AI-Usage-Monitor/releases/tag/v{version.ToString(3)}";
             if (Encoding.UTF8.GetByteCount(notes) > MaximumNotesBytes || url.GetString() != expected) return null;
             return new UpdateNotice(version, notes, new Uri(expected), read.GetBoolean());
         }

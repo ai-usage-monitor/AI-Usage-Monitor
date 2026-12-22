@@ -17,6 +17,8 @@ internal sealed class MonitorSettings
     public float? CharacterDesktopX { get; set; }
     public float? CharacterDesktopY { get; set; }
     public bool CharacterFacingLeft { get; set; }
+    /// <summary>3D 소개 창을 한 번이라도 열었는지. 열기 전까지만 3D 버튼이 깜빡인다.</summary>
+    public bool Office3dIntroSeen { get; set; }
     internal bool IsEnabled(ServiceKind kind) => kind switch
     {
         ServiceKind.Codex => CodexEnabled,

@@ -21,7 +21,7 @@ string Release(string tag = "v1.2.0", bool draft = false, bool prerelease = fals
     {
         tag_name = tag, draft, prerelease, body = notes,
         assets = new[] { new { name = "AI-Usage-Monitor-win-x64.exe", size, state = "uploaded",
-            browser_download_url = url ?? "https://github.com/zqxw116/AI-Usage-Monitor/releases/download/" + tag + "/AI-Usage-Monitor-win-x64.exe",
+            browser_download_url = url ?? "https://github.com/ai-usage-monitor/AI-Usage-Monitor/releases/download/" + tag + "/AI-Usage-Monitor-win-x64.exe",
             digest = digest ?? "sha256:" + Convert.ToHexString(SHA256.HashData(new byte[] { 1, 2, 3 })) } }
     });
 var current = new Version(1, 1, 0);
@@ -53,14 +53,32 @@ Check(AppUpdater.ParseRelease(Release(draft: true), current) is null, "초안 �
 Check(AppUpdater.ParseRelease(Release(prerelease: true), current) is null, "프리릴리스 제외");
 foreach (var tag in new[] { "v1.2.0-beta", "v1.2.0/evil", "1.2.0", "v1.2", "v1.2.0.4" })
     Check(AppUpdater.ParseRelease(Release(tag), current) is null, "비정식 태그 거부: " + tag);
-foreach (var url in new[] { "http://github.com/zqxw116/AI-Usage-Monitor/releases/download/v1.2.0/AI-Usage-Monitor-win-x64.exe",
+foreach (var url in new[] { "http://github.com/ai-usage-monitor/AI-Usage-Monitor/releases/download/v1.2.0/AI-Usage-Monitor-win-x64.exe",
     "https://evil.example/update.exe", "https://github.com/attacker/repo/releases/download/v1.2.0/AI-Usage-Monitor-win-x64.exe",
-    "https://github.com/zqxw116/AI-Usage-Monitor/releases/download/v1.2.0/AI-Usage-Monitor-win-x64.exe?redirect=1" })
+    "https://github.com/ai-usage-monitor/AI-Usage-Monitor/releases/download/v1.2.0/AI-Usage-Monitor-win-x64.exe?redirect=1" })
     Check(Rejects(Release(url: url)), "다른 다운로드 경로 거부");
 foreach (var digest in new[] { "", "sha256:bad", "sha512:" + new string('a', 64) })
     Check(Rejects(Release(digest: digest)), "해시 없는/잘못된 자산 거부");
 Check(Rejects(Release(size: 0)), "빈 자산 거부");
 Check(Rejects(Release(size: 600_000_000)), "과대 자산 거부");
+string Office3d(string tag = "v0.1.0", string? asset = null, string? url = null, string? digest = null, long size = 3, bool draft = false, bool prerelease = false)
+{
+    asset ??= "AgentMonitoring3D-Setup-" + tag[1..] + ".exe";
+    return JsonSerializer.Serialize(new { tag_name = tag, draft, prerelease, assets = new[] { new { name = asset, size, state = "uploaded",
+        browser_download_url = url ?? "https://github.com/ai-usage-monitor/Agent-Monitoring-3D/releases/download/" + tag + "/" + asset,
+        digest = digest ?? "sha256:" + new string('a', 64) } } });
+}
+bool Rejects3d(string json)
+{
+    try { Office3dInstaller.ParseRelease(json); return false; }
+    catch (InvalidDataException) { return true; }
+}
+var office = Office3dInstaller.ParseRelease(Office3d(size: 346_291_884));
+Check(office.Version == new Version(0, 1, 0) && office.Size == 346_291_884, "3D 설치 파일 릴리스 읽기");
+Check(Rejects3d(Office3d(draft: true)) && Rejects3d(Office3d(prerelease: true)) && Rejects3d("[]"), "3D 초안·프리릴리스·잘못된 응답 거부");
+Check(Rejects3d(Office3d(asset: "AgentMonitoring3D-Setup-9.9.9.exe")) && Rejects3d(Office3d("v0.1.0-beta")), "3D 태그와 다른 파일·비정식 태그 거부");
+Check(Rejects3d(Office3d(url: "https://github.com/attacker/Agent-Monitoring-3D/releases/download/v0.1.0/AgentMonitoring3D-Setup-0.1.0.exe")), "3D 다른 저장소 주소 거부");
+Check(Rejects3d(Office3d(digest: "sha256:bad")) && Rejects3d(Office3d(size: 0)) && Rejects3d(Office3d(size: 2_000_000_000)), "3D 해시·크기가 잘못된 파일 거부");
 var folder = Path.Combine(Path.GetTempPath(), "AIUsageMonitor-update-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(folder);
 try
@@ -119,7 +137,7 @@ sealed class MetadataHandler(string body, HttpStatusCode status = HttpStatusCode
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (request.RequestUri?.Scheme != "https" || request.RequestUri.Host != "api.github.com" ||
-            !request.RequestUri.AbsolutePath.StartsWith("/repos/zqxw116/AI-Usage-Monitor/releases/tags/v", StringComparison.Ordinal) ||
+            !request.RequestUri.AbsolutePath.StartsWith("/repos/ai-usage-monitor/AI-Usage-Monitor/releases/tags/v", StringComparison.Ordinal) ||
             request.Headers.Authorization is not null)
             throw new InvalidOperationException("현재 버전 공지는 공식 공개 API에서 무인증 조회해야 합니다.");
         return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
