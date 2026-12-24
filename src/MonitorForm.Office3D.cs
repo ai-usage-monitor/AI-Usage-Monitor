@@ -2,8 +2,8 @@ using System.Diagnostics;
 
 namespace UsageMonitor;
 
-// 메뉴 칸 위쪽의 9번 버튼. 3D 사무실 앱이 있으면 ⤢: 3D 앱을 켜고 트레이로 숨는다.
-// 없으면 "3D": 소개 창을 열고, 거기서 원할 때만 설치한다. 소개 창을 처음 열 때까지 깜빡인다.
+// 메뉴 칸 위쪽의 9번 버튼 "3D". 3D 사무실 앱이 있으면 3D 앱을 켜고 트레이로 숨는다.
+// 없으면 소개 창을 열고, 거기서 원할 때만 설치한다. 소개 창을 처음 열 때까지 깜빡인다.
 internal sealed partial class MonitorForm
 {
     internal const int Office3dButton = 9;

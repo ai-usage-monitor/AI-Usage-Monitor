@@ -5,7 +5,7 @@ namespace UsageMonitor;
 /// <summary>A Claude Code configuration folder. Key is folder-based so toggles survive account switches.</summary>
 internal sealed record ClaudeAccount(string Directory, string FallbackLabel, string Key, string ConfigFile);
 
-/// <summary>Only the oauthAccount fields needed for labels and the desktop organization match. Never logged.</summary>
+/// <summary>Only the oauthAccount fields needed for labels and to tell accounts apart. Never logged.</summary>
 internal sealed record ClaudeAccountInfo(string? OrganizationName, string? DisplayName, string? AccountUuid, string? OrganizationUuid)
 {
     internal static readonly ClaudeAccountInfo Empty = new(null, null, null, null);
@@ -137,36 +137,21 @@ internal static class ClaudeAccounts
         return labels;
     }
 
-    /// <summary>
-    /// The desktop app is logged into one account. It is used only by the single account whose organizationUuid
-    /// matches the desktop organization; with no organization, no match or several matches no account uses it.
-    /// </summary>
-    internal static bool DesktopBelongsTo(int index, IReadOnlyList<ClaudeAccountInfo?> infos, string? desktopOrganization)
-    {
-        if (string.IsNullOrWhiteSpace(desktopOrganization)) return false;
-        bool Matches(ClaudeAccountInfo? info) => !string.IsNullOrWhiteSpace(info?.OrganizationUuid) &&
-            string.Equals(info.OrganizationUuid.Trim(), desktopOrganization.Trim(), StringComparison.OrdinalIgnoreCase);
-        return Matches(infos[index]) && infos.Count(Matches) == 1;
-    }
-
     /// <summary>Creates one Claude source per discovered account. A single account behaves exactly as before.</summary>
     internal static (UsageSource[] Sources, ClaudeAccountSet? Set) CreateSources(IReadOnlyList<ClaudeAccount> accounts,
-        Func<ClaudeDesktopCredential?>? desktopReader = null, HttpClient? http = null,
-        Func<string, CancellationToken, Task>? renewal = null, Func<string, ClaudeAccountInfo?>? infoReader = null, TimeSpan? debounce = null)
+        IUsageCli? cli = null, Func<string, ClaudeAccountInfo?>? infoReader = null, TimeSpan? debounce = null)
     {
         if (accounts.Count <= 1)
-            return (new[] { new UsageSource(true, http, accounts.Count == 1 ? accounts[0].Directory : null, desktopReader, claudeRenewal: renewal) }, null);
+            return (new[] { new UsageSource(true, cli, accounts.Count == 1 ? accounts[0].Directory : null) }, null);
         var set = new ClaudeAccountSet(accounts, infoReader, debounce);
-        var reader = desktopReader ?? ClaudeDesktopAuth.Read;
-        var sources = accounts.Select((account, index) =>
-            new UsageSource(true, http, account.Directory, set.DesktopFor(index, reader), claudeRenewal: renewal) { AccountKey = account.Key }).ToArray();
+        var sources = accounts.Select(account => new UsageSource(true, cli, account.Directory) { AccountKey = account.Key }).ToArray();
         set.Attach(sources);
         return (sources, set);
     }
 }
 
 /// <summary>
-/// Shared state of several Claude accounts: cached oauthAccount info, labels, and the desktop-credential owner.
+/// Shared state of several Claude accounts: cached oauthAccount info and labels.
 /// Each config file is watched; changes are debounced and re-read off the UI thread from the sources' tick path.
 /// </summary>
 internal sealed class ClaudeAccountSet : IDisposable
@@ -227,17 +212,6 @@ internal sealed class ClaudeAccountSet : IDisposable
         }
     }
 
-    internal Func<ClaudeDesktopCredential?> DesktopFor(int index, Func<ClaudeDesktopCredential?> desktopReader) => () =>
-    {
-        var current = Volatile.Read(ref infos);
-        if (string.IsNullOrWhiteSpace(current[index]?.OrganizationUuid)) return null;
-        ClaudeDesktopCredential? desktop;
-        // The owner of a failed read is unknown, so no account inherits its error; each keeps its Code login.
-        try { desktop = desktopReader(); }
-        catch (InvalidOperationException) { return null; }
-        return desktop is not null && ClaudeAccounts.DesktopBelongsTo(index, current, desktop.Organization) ? desktop : null;
-    };
-
     internal Task RefreshIfDirtyAsync()
     {
         if (running is { IsCompleted: false }) return running;
@@ -257,7 +231,12 @@ internal sealed class ClaudeAccountSet : IDisposable
         // Missing, locked or partially written files keep the last good value.
         Volatile.Write(ref infos, read.Select((info, i) => info ?? current[i]).ToArray());
         var labels = Labels;
-        for (int i = 0; i < sources.Length; i++) sources[i].SetAccountLabel(labels[i]);
+        for (int i = 0; i < sources.Length; i++)
+        {
+            // The file changes often; only another account or organization takes the old numbers away.
+            if (read[i] is { } next && current[i] is { } old && (next.AccountUuid != old.AccountUuid || next.OrganizationUuid != old.OrganizationUuid)) sources[i].AccountChanged();
+            sources[i].SetAccountLabel(labels[i]);
+        }
     }
 
     public void Dispose()

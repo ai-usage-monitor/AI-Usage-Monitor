@@ -9,7 +9,9 @@ internal sealed class MonitorSettings
 {
     public bool CodexEnabled { get; set; } = true;
     public bool ClaudeEnabled { get; set; } = true;
-    public bool GeminiEnabled { get; set; }
+    public bool AntigravityEnabled { get; set; }
+    /// <summary>Not the old GeminiEnabled: that one belonged to another way of asking.</summary>
+    public bool GeminiWebEnabled { get; set; }
     public bool VisualEffects { get; set; } = true;
     public CharacterDisplay CharacterDisplay { get; set; } = CharacterDisplay.Inside;
     public CharacterDisplay CharacterDesktopMovement { get; set; } = CharacterDisplay.FreeRoam;
@@ -23,13 +25,15 @@ internal sealed class MonitorSettings
     {
         ServiceKind.Codex => CodexEnabled,
         ServiceKind.Claude => ClaudeEnabled,
-        _ => GeminiEnabled
+        ServiceKind.Gemini => GeminiWebEnabled,
+        _ => AntigravityEnabled
     };
     internal void SetEnabled(ServiceKind kind, bool enabled)
     {
         if (kind == ServiceKind.Codex) CodexEnabled = enabled;
         else if (kind == ServiceKind.Claude) ClaudeEnabled = enabled;
-        else GeminiEnabled = enabled;
+        else if (kind == ServiceKind.Gemini) GeminiWebEnabled = enabled;
+        else AntigravityEnabled = enabled;
     }
     /// <summary>Per-folder Claude account toggles used only when several accounts are shown. A missing key follows ClaudeEnabled.</summary>
     public Dictionary<string, bool>? ClaudeAccounts { get; set; }

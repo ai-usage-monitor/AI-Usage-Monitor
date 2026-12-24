@@ -1,22 +1,24 @@
-using System.Net;
-
 namespace UsageMonitor;
+
+/// <summary>Made-up CLI answers for the checks: no program starts, no real account is read.</summary>
+internal sealed class SyntheticCli : IUsageCli
+{
+    internal const string Usage29 = "Current session: 29% used";
+    private int calls;
+    internal int Calls => Volatile.Read(ref calls);
+    internal int StatusCalls;
+    internal Func<string, CancellationToken, Task<string>> Usage = (_, _) => Task.FromResult(Usage29);
+    internal Func<string, string> Status = _ => "{\"loggedIn\":true,\"subscriptionType\":\"pro\"}";
+    internal Func<string> Codex = () => throw new UsageCliException("로그인 필요", login: true);
+    public Task<string> ClaudeUsageAsync(string directory, CancellationToken cancellation) { Interlocked.Increment(ref calls); return Usage(directory, cancellation); }
+    public Task<string> ClaudeStatusAsync(string directory, CancellationToken cancellation) { Interlocked.Increment(ref StatusCalls); return Task.FromResult(Status(directory)); }
+    public Task<string> CodexLimitsAsync(string directory, CancellationToken cancellation) { Interlocked.Increment(ref calls); return Task.FromResult(Codex()); }
+    internal Func<(string Account, string Usage)> Antigravity = () => throw new UsageCliException("로그인 필요", login: true);
+    public Task<(string Account, string Usage)> AntigravityUsageAsync(CancellationToken cancellation) { Interlocked.Increment(ref calls); return Task.FromResult(Antigravity()); }
+}
 
 internal static class ServiceConnectionChecks
 {
-    private sealed class Handler : HttpMessageHandler
-    {
-        public int Calls;
-        public Func<CancellationToken, Task<HttpResponseMessage>> Reply = _ => Task.FromResult(Response());
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
-        { Calls++; return Reply(cancellation); }
-    }
-
-    private static HttpResponseMessage Response() => new(HttpStatusCode.OK)
-    {
-        Content = new StringContent("{\"five_hour\":{\"utilization\":29,\"resets_at\":null},\"seven_day\":null}")
-    };
-
     internal static void Run(string directory, Action<bool, string> assert)
     {
         var fixture = Path.Combine(directory, "서비스 연결 합성 검증");
@@ -33,9 +35,8 @@ internal static class ServiceConnectionChecks
         restored = MonitorSettings.Load(settingsFile);
         assert(restored.CodexEnabled && !restored.ClaudeEnabled, "일부 설정만 있어도 나머지 서비스 기본 활성화 유지");
 
-        var handler = new Handler();
-        using var http = new HttpClient(handler);
-        using var source = new UsageSource(true, http, fixture, () => new ClaudeDesktopCredential { Bearer = "synthetic-desktop" });
+        var handler = new SyntheticCli();
+        using var source = new UsageSource(true, handler, fixture);
         source.SetEnabled(false);
         source.TickAsync(true).GetAwaiter().GetResult();
         assert(handler.Calls == 0 && source.Data is null && !source.Failed && source.Status == "비활성", "비활성 서비스는 강제 갱신에도 인증·API 조회 중지");
@@ -51,21 +52,21 @@ internal static class ServiceConnectionChecks
         source.SetConnecting(false);
         assert(handler.Calls == 2 && !source.Failed && source.Status == connectedStatus, "로그인 완료 후 조회 복구 및 중복 종료 처리로 상태 덮어쓰기 방지");
 
-        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var arrived = new ManualResetEventSlim();
         bool cancelled = false;
-        handler.Reply = token => { token.Register(() => cancelled = true); arrived.Set(); return pending.Task; };
+        handler.Usage = (_, token) => { token.Register(() => cancelled = true); arrived.Set(); return pending.Task; };
         Task request = source.TickAsync(true);
-        assert(arrived.Wait(TimeSpan.FromSeconds(3)), "비동기 인증 이후 합성 HTTP 요청 도착 확인");
+        assert(arrived.Wait(TimeSpan.FromSeconds(3)), "합성 CLI 조회 시작 확인");
         source.SetEnabled(false);
         source.SetEnabled(true);
-        pending.SetResult(Response());
+        pending.SetResult(SyntheticCli.Usage29);
         request.GetAwaiter().GetResult();
         assert(cancelled && source.Data is null && !source.Failed && source.Status == "연결 중", "조회 도중 껐다 켜도 이전 응답이 새 활성 상태를 덮어쓰지 않음");
-        handler.Reply = _ => Task.FromResult(Response());
+        handler.Usage = (_, _) => Task.FromResult(SyntheticCli.Usage29);
         source.TickAsync().GetAwaiter().GetResult();
         assert(source.Data is not null && !source.Failed, "취소된 조회 이후 다음 자동 조회 정상 복구");
-        using var codex = new UsageSource(false, http);
+        using var codex = new UsageSource(false, handler);
         codex.SetEnabled(false);
         int before = handler.Calls;
         codex.TickAsync(true).GetAwaiter().GetResult();
@@ -81,7 +82,7 @@ internal static class ServiceConnectionChecks
         var start = OfficialLogin.CreateStartInfo(command, home);
         assert(start.FileName == executable && !start.UseShellExecute && start.CreateNoWindow && start.RedirectStandardError,
             "공백·특수문자 경로의 공식 실행 파일을 셸 없이 숨김 실행");
-        assert(start.ArgumentList.SequenceEqual(new[] { "-c", "cli_auth_credentials_store=\"file\"", "login" }), "Codex는 파일 저장 설정과 로그인 명령만 실행");
+        assert(start.ArgumentList.SequenceEqual(new[] { "login" }), "Codex는 로그인 명령만 실행");
         File.WriteAllBytes(Path.Combine(bin, "claude.exe"), Array.Empty<byte>());
         command = OfficialLogin.FindCommand(true, new[] { bin }, home, roaming)!;
         assert(command.Arguments.SequenceEqual(new[] { "auth", "login" }), "Claude는 로그인 전용 명령만 실행");
@@ -124,6 +125,52 @@ internal static class ServiceConnectionChecks
         }
     }
 
+    /// <summary>No CLI on the PC: the panel says so and the connection window offers the text to copy.</summary>
+    internal static void RunMissingCli(string directory, Action<bool, string> assert)
+    {
+        var cli = new SyntheticCli { Usage = (_, _) => throw UsageCliException.Missing() };
+        cli.Codex = () => throw UsageCliException.Missing();
+        using var codex = new UsageSource(false, cli);
+        using var claude = new UsageSource(true, cli, Path.Combine(directory, "no-cli"));
+        Task.Run(() => Task.WhenAll(codex.TickAsync(true), claude.TickAsync(true))).GetAwaiter().GetResult();
+        assert(codex.NeedsCli && claude.NeedsCli && claude.Data is null && claude.Status == "CLI 설치 필요", "CLI가 없으면 설치가 필요하다고 표시");
+        using var monitor = new MonitorForm(codex, claude, false, new MonitorSettings()) { Opacity = 0 };
+        monitor.Show();
+        using var dialog = new ConnectionForm(codex, claude, (_, _) => { }) { Opacity = 0 };
+        dialog.Show();
+        Application.DoEvents();
+        void Capture(Form form, string name)
+        {
+            using var image = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
+            image.Save(Path.Combine(directory, name));
+        }
+        Capture(monitor, "CLI 없음.png");
+        Capture(dialog, "CLI 없음 연결 관리.png");
+        Button[] Copies() => dialog.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<Button>().Where(button => button.Text == "설치 글 복사").ToArray();
+        assert(Copies().Length == 2, "CLI가 없는 서비스의 로그인 버튼은 설치 글 복사로 바뀜");
+        assert(ConnectionForm.CliText(ServiceKind.Claude, false).Contains("irm https://claude.ai/install.ps1 | iex") &&
+            ConnectionForm.CliText(ServiceKind.Codex, false).Contains("irm https://chatgpt.com/codex/install.ps1 | iex") &&
+            ConnectionForm.CliText(ServiceKind.Claude, true).Contains("claude update"), "설치 글에는 공식 설치·업데이트 명령만 포함");
+        cli.Codex = () => throw UsageCliException.Outdated();
+        Task.Run(() => codex.TickAsync(true)).GetAwaiter().GetResult();
+        Application.DoEvents();
+        Capture(monitor, "CLI 오래됨.png");
+        Capture(dialog, "CLI 오래됨 연결 관리.png");
+        assert(codex.CliOutdated && codex.Status == "CLI 업데이트 필요" && Copies().Length == 1 &&
+            ConnectionForm.CliText(ServiceKind.Codex, true).Contains("업데이트해 줘"), "오래된 CLI에는 업데이트 글을 복사");
+        cli.Codex = () => throw UsageCliException.Missing();
+        codex.SetEnabled(false);
+        codex.SetEnabled(true);
+        assert(!codex.NeedsCli && codex.Status == "연결 중", "껐다 켜면 설치 안내를 지우고 다시 확인");
+        Task.Run(() => codex.TickAsync(true)).GetAwaiter().GetResult();
+        cli.Usage = (_, _) => Task.FromResult(SyntheticCli.Usage29);
+        Task.Run(() => claude.TickAsync(true)).GetAwaiter().GetResult();
+        Application.DoEvents();
+        assert(!claude.NeedsCli && claude.Data?.FiveHour?.Remaining == 71 && Copies().Length == 1, "설치하면 다음 조회에서 바로 % 표시");
+        dialog.Close();
+    }
+
     internal static void RunVisual(string directory, Action<bool, string> assert)
     {
         using var codex = new UsageSource(false);
@@ -153,10 +200,10 @@ internal static class ServiceConnectionChecks
         checks.Single(check => check.Text == "Claude").Checked = false;
         assert(codex.Enabled && !claude.Enabled && loginButtons.Count(button => button.Enabled) == 1,
             "화면에서 Claude만 비활성화하면 해당 로그인 버튼과 조회만 중지");
-        assert(monitor.DesignSize == new Size(530, 50) && monitor.ClientSize == new Size(530, 50), "Claude를 끄면 해당 칸이 사라지고 Codex 한 칸으로 창 축소");
+        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight) && monitor.ClientSize == new Size(320, MonitorForm.RowHeight), "Claude를 끄면 해당 칸이 사라지고 Codex 한 칸으로 창 축소");
         checks.Single(check => check.Text == "Codex").Checked = false;
         assert(!codex.Enabled && !claude.Enabled && loginButtons.All(button => !button.Enabled), "두 서비스 모두 비활성화 허용");
-        assert(monitor.DesignSize == new Size(290, 50) && MonitorForm.WithinDesktop(monitor.Bounds), "두 서비스가 꺼져도 작은 안내와 메뉴를 화면 안에 유지");
+        assert(monitor.DesignSize == new Size(290, MonitorForm.RowHeight) && MonitorForm.WithinDesktop(monitor.Bounds), "두 서비스가 꺼져도 작은 안내와 메뉴를 화면 안에 유지");
         using (var screenshot = new Bitmap(monitor.Width, monitor.Height))
         {
             monitor.DrawToBitmap(screenshot, new Rectangle(Point.Empty, monitor.Size));
@@ -164,23 +211,23 @@ internal static class ServiceConnectionChecks
         }
         checks.Single(check => check.Text == "Claude").Checked = true;
         assert(!codex.Enabled && claude.Enabled && loginButtons.Count(button => button.Enabled) == 1, "화면에서 Claude만 다시 활성화 가능");
-        assert(monitor.DesignSize == new Size(530, 50) && monitor.ClientSize == new Size(530, 50), "Codex가 꺼져 있으면 Claude만 한 칸으로 표시");
+        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight) && monitor.ClientSize == new Size(320, MonitorForm.RowHeight), "Codex가 꺼져 있으면 Claude만 한 칸으로 표시");
         using (var screenshot = new Bitmap(monitor.Width, monitor.Height))
         {
             monitor.DrawToBitmap(screenshot, new Rectangle(Point.Empty, monitor.Size));
             screenshot.Save(Path.Combine(directory, "Claude만 표시.png"));
         }
         monitor.ToggleLayout();
-        assert(monitor.DesignSize == new Size(530, 50), "세로 모드에서도 서비스가 하나면 한 줄 높이 유지");
+        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight), "세로 모드에서도 서비스가 하나면 한 줄 높이 유지");
         checks.Single(check => check.Text == "Codex").Checked = true;
-        assert(monitor.DesignSize == new Size(530, 100), "세로 모드에서 두 번째 서비스를 켜면 두 줄로 확장");
+        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight * 2), "세로 모드에서 두 번째 서비스를 켜면 두 줄로 확장");
         monitor.SetServiceEnabled(codex, false);
-        assert(monitor.DesignSize == new Size(530, 50), "세로 모드에서 서비스 하나를 끄면 빈 줄 제거");
-        monitor.ClientSize = new Size(424, 40);
+        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight), "세로 모드에서 서비스 하나를 끄면 빈 줄 제거");
+        monitor.ClientSize = new Size(256, (int)Math.Round(MonitorForm.RowHeight * .8));
         monitor.ToggleTools();
-        assert(monitor.ClientSize == new Size(499, 40), "작게 조절한 단일 서비스 창에서도 배율 유지하며 메뉴 펼치기");
+        assert(monitor.ClientSize == new Size(331, (int)Math.Round(MonitorForm.RowHeight * .8)), "작게 조절한 단일 서비스 창에서도 배율 유지하며 메뉴 펼치기");
         monitor.ToggleTools();
-        assert(monitor.ClientSize == new Size(424, 40), "메뉴를 접으면 기존 축소 배율과 높이 복원");
+        assert(monitor.ClientSize == new Size(256, (int)Math.Round(MonitorForm.RowHeight * .8)), "메뉴를 접으면 기존 축소 배율과 높이 복원");
         using (var screenshot = new Bitmap(dialog.Width, dialog.Height))
         {
             dialog.DrawToBitmap(screenshot, new Rectangle(Point.Empty, dialog.Size));
@@ -189,18 +236,13 @@ internal static class ServiceConnectionChecks
         dialog.Close();
     }
 
-    private sealed class AccountHandler : HttpMessageHandler
+    private static SyntheticCli AccountCli() => new()
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
-        {
-            string? token = request.Headers.Authorization?.Parameter;
-            string At(double hours) => DateTimeOffset.UtcNow.AddHours(hours).ToString("o");
-            string body = token == "synthetic-team-token"
-                ? "{\"five_hour\":{\"utilization\":35,\"resets_at\":\"" + At(2.5) + "\"},\"seven_day\":{\"utilization\":62,\"resets_at\":\"" + At(51) + "\"},\"subscription_type\":\"team\"}"
-                : "{\"five_hour\":{\"utilization\":12,\"resets_at\":\"" + At(4.2) + "\"},\"seven_day\":{\"utilization\":48,\"resets_at\":\"" + At(99) + "\"},\"subscription_type\":\"max\",\"limits\":[{\"kind\":\"weekly_scoped\",\"group\":\"weekly\",\"percent\":5,\"percent_precise\":4.9,\"resets_at\":\"" + At(115) + "\",\"scope\":{\"model\":{\"id\":null,\"display_name\":\"Fable\"},\"surface\":null},\"is_active\":false}]}";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
-        }
-    }
+        Usage = (folder, _) => Task.FromResult(folder.EndsWith("-sky")
+            ? "Current session: 12% used · resets 3pm (Asia/Seoul)\nCurrent week (all models): 48% used\nCurrent week (Fable): 4.9% used"
+            : "Current session: 35% used · resets 3pm (Asia/Seoul)\nCurrent week (all models): 62% used"),
+        Status = folder => "{\"loggedIn\":true,\"subscriptionType\":\"" + (folder.EndsWith("-sky") ? "max" : "team") + "\"}"
+    };
 
     private static void WriteAccount(string file, string organizationName, string displayName, string accountUuid, string organizationUuid) =>
         File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(new
@@ -218,30 +260,29 @@ internal static class ServiceConnectionChecks
         string home = Path.Combine(fixture, "home"), singleHome = Path.Combine(fixture, "single-home");
         foreach (var folder in new[] { Path.Combine(home, ".claude"), Path.Combine(home, ".claude-sky"), Path.Combine(singleHome, ".claude") })
             Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(home, ".claude", ".credentials.json"), "{\"claudeAiOauth\":{\"accessToken\":\"synthetic-team-token\"}}");
-        File.WriteAllText(Path.Combine(home, ".claude-sky", ".credentials.json"), "{\"claudeAiOauth\":{\"accessToken\":\"synthetic-personal-token\"}}");
-        File.WriteAllText(Path.Combine(singleHome, ".claude", ".credentials.json"), "{\"claudeAiOauth\":{\"accessToken\":\"synthetic-team-token\"}}");
+        File.WriteAllText(Path.Combine(home, ".claude", ".credentials.json"), "{}");
+        File.WriteAllText(Path.Combine(home, ".claude-sky", ".credentials.json"), "{}");
+        File.WriteAllText(Path.Combine(singleHome, ".claude", ".credentials.json"), "{}");
         WriteAccount(Path.Combine(home, ".claude.json"), "Synth Team", "Team Tester", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-0000000000a1");
         WriteAccount(Path.Combine(home, ".claude-sky", ".claude.json"), "synthetic.user@example.invalid's Organization", "Sky",
             "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-0000000000a2");
-        using var http = new HttpClient(new AccountHandler());
-        Func<string, CancellationToken, Task> noRenewal = (_, _) => Task.CompletedTask;
+        var cli = AccountCli();
 
         // One logged-in folder: identical single Claude panel.
-        var (single, singleSet) = ClaudeAccounts.CreateSources(ClaudeAccounts.Discover(singleHome, null), () => null, http, noRenewal);
-        using (var codex = new UsageSource(false, http))
+        var (single, singleSet) = ClaudeAccounts.CreateSources(ClaudeAccounts.Discover(singleHome, null), cli);
+        using (var codex = new UsageSource(false, cli))
         using (var form = new MonitorForm(codex, single[0], false, new MonitorSettings { ClaudeAccounts = new() { ["team"] = false } }))
         {
             form.CreateTray();
             assert(singleSet is null && single.Length == 1 && single[0].AccountLabel is null && single[0].DisplayName == "Claude" && single[0].Enabled,
                 "Claude 계정 폴더가 하나면 계정 표시 없이 기존 Claude 한 칸·ClaudeEnabled 사용");
-            assert(form.DesignSize == new Size(1030, 50) && form.TrayServiceTexts.SequenceEqual(new[] { "Codex 활성화", "Claude 활성화" }),
+            assert(form.DesignSize == new Size(610, MonitorForm.RowHeight) && form.TrayServiceTexts.SequenceEqual(new[] { "Codex 활성화", "Claude 활성화" }),
                 "단일 계정의 창 크기와 트레이 활성화 항목은 기존과 동일");
         }
         foreach (var source in single) source.Dispose();
 
         var accounts = ClaudeAccounts.Discover(home, null);
-        var (claudes, set) = ClaudeAccounts.CreateSources(accounts, () => null, http, noRenewal, debounce: TimeSpan.Zero);
+        var (claudes, set) = ClaudeAccounts.CreateSources(accounts, cli, debounce: TimeSpan.Zero);
         using var accountSet = set;
         try
         {
@@ -250,25 +291,11 @@ internal static class ServiceConnectionChecks
             // Ticks run without the UI synchronization context; both accounts read their own synthetic login.
             Task.Run(() => Task.WhenAll(claudes.Select(source => source.TickAsync(true)))).GetAwaiter().GetResult();
             assert(claudes.All(source => !source.Failed && source.Data is not null) && claudes[0].Data!.FiveHour!.Remaining == 65 &&
-                claudes[1].Data!.FiveHour!.Remaining == 88, "두 계정이 각자의 인증으로 별도 사용량 조회");
+                claudes[1].Data!.FiveHour!.Remaining == 88, "두 계정이 각자의 폴더로 별도 사용량 조회");
             assert(claudes[0].Data!.ScopedWeekly.Count == 0 && claudes[1].Data!.ScopedWeekly is [{ Label: "Fable" } fable] && Math.Abs(fable.Quota.Remaining - 95.1) < 1e-9,
                 "모델별 주간 한도(Fable)는 제공한 계정에만 저장");
-            // Real path: claude-dashboard's status-line cache (no `limits`) is newer than the API data and replaces the snapshot.
-            string dashboard = Path.Combine(home, ".cache", "claude-dashboard");
-            Directory.CreateDirectory(dashboard);
-            claudes[1].DashboardHome = home;
-            Task.Run(() => claudes[1].TickAsync(true)).GetAwaiter().GetResult();
-            string cacheId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("synthetic-personal-token")))[..16].ToLowerInvariant();
-            File.WriteAllText(Path.Combine(dashboard, "cache-" + cacheId + ".json"),
-                "{\"data\":{\"five_hour\":{\"utilization\":20,\"resets_at\":\"" + DateTimeOffset.UtcNow.AddHours(2).ToString("O") +
-                "\"},\"seven_day\":{\"utilization\":30,\"resets_at\":\"" + DateTimeOffset.UtcNow.AddDays(3).ToString("O") +
-                "\"},\"seven_day_fable\":{\"utilization\":7,\"resets_at\":\"" + DateTimeOffset.UtcNow.AddDays(3).ToString("O") +
-                "\"}},\"timestamp\":" + DateTimeOffset.UtcNow.AddSeconds(1).ToUnixTimeMilliseconds() + "}");
-            Task.Run(() => claudes[1].TickAsync(false)).GetAwaiter().GetResult();
-            assert(claudes[1].Data!.FiveHour!.Remaining == 80 && claudes[1].Data!.ScopedWeekly is [{ Label: "Fable" }],
-                "claude-dashboard 캐시로 갱신돼도 모델별 주간 한도(Fable) 줄 유지");
             var settings = new MonitorSettings();
-            using var codex = new UsageSource(false, http);
+            using var codex = new UsageSource(false, cli);
             using var form = new MonitorForm(codex, claudes[0], false, settings, additionalClaude: claudes.Skip(1).ToArray());
             form.Opacity = 0;
             form.Show();
@@ -280,21 +307,21 @@ internal static class ServiceConnectionChecks
                 form.DrawToBitmap(image, new Rectangle(Point.Empty, form.ClientSize));
                 image.Save(Path.Combine(directory, name));
             }
-            assert(form.DesignSize == new Size(500 * 3 + 30, 50), "두 Claude 계정 가로 배치: 서비스 칸 너비 합만큼 확장");
+            assert(form.DesignSize == new Size(290 * 3 + 30, MonitorForm.RowHeight), "두 Claude 계정 가로 배치: 서비스 칸 너비 합만큼 확장");
             Capture("Claude 2계정 가로.png");
             form.ToggleLayout();
-            assert(form.DesignSize == new Size(530, 50 * 3), "두 Claude 계정 세로 배치: 칸 수만큼 줄 높이 확장");
+            assert(form.DesignSize == new Size(320, MonitorForm.RowHeight * 3), "두 Claude 계정 세로 배치: 칸 수만큼 줄 높이 확장");
             Capture("Claude 2계정 세로.png");
             using (var image = new Bitmap(form.ClientSize.Width, form.ClientSize.Height))
             {
                 form.DrawToBitmap(image, new Rectangle(Point.Empty, form.ClientSize));
-                // Weekly column outline rows: count outline-colored pixels on a row of the right half of the panel.
+                // Outline rows of the bars: count outline-colored pixels on a row between the short name and the percentage.
                 // (DrawToBitmap renders the half-pixel outline as two blended rows.)
-                int Outline(int row) => Enumerable.Range(290, 190).Count(px => image.GetPixel(px, row) is { R: 87, G: 96, B: 110 } or { R: 82, G: 91, B: 104 });
-                assert(Outline(50 + 31) > 150 && Outline(50 + 40) > 150 && Outline(50 + 17) < 20,
-                    "Fable 없는 계정의 주간 게이지는 기존 위치(한 막대) 그대로");
-                assert(new[] { 19, 25, 40, 46 }.All(row => Outline(100 + row) > 150) && Outline(100 + 32) < 20 && Outline(100 + 48) < 20 && Outline(100 + 17) < 20,
-                    "Fable 있는 계정은 주간·Fable 두 막대가 마지막 줄 안에 잘림 없이 위아래로 표시");
+                int Outline(int row) => Enumerable.Range(103, 93).Count(px => image.GetPixel(px, row) is { R: 87, G: 96, B: 110 } or { R: 82, G: 91, B: 104 });
+                assert(new[] { 9, 19, 30, 40 }.All(row => Outline(MonitorForm.RowHeight + MonitorForm.TopRoom / 2 + row) > 70) && Outline(MonitorForm.RowHeight + MonitorForm.TopRoom / 2 + 24) < 10,
+                    "Fable 없는 계정은 5시간·주간 두 줄");
+                assert(new[] { 6, 14, 21, 29, 36, 44 }.All(row => Outline(MonitorForm.RowHeight * 2 + MonitorForm.TopRoom / 2 + row) > 70) && new[] { 17, 32, 48 }.All(row => Outline(MonitorForm.RowHeight * 2 + MonitorForm.TopRoom / 2 + row) < 10),
+                    "Fable 있는 계정은 5시간·주간·Fable 세 줄이 칸 안에 잘림 없이 표시");
             }
             form.ToggleLayout();
             form.CreateTray();
@@ -307,7 +334,7 @@ internal static class ServiceConnectionChecks
             var checks = dialog.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<CheckBox>().ToArray();
             assert(checks.Select(check => check.Text).SequenceEqual(new[] { "Codex", "Claude · Synth Team", "Claude · Sky" }), "정보 창에 계정별 Claude 행 표시");
             checks[2].Checked = false;
-            assert(claudes[0].Enabled && !claudes[1].Enabled && claudes[0].Data is not null && form.DesignSize == new Size(1030, 50),
+            assert(claudes[0].Enabled && !claudes[1].Enabled && claudes[0].Data is not null && form.DesignSize == new Size(610, MonitorForm.RowHeight),
                 "정보 창에서 한 계정만 끄면 그 칸만 사라지고 다른 계정 표시 유지");
             assert(settings.ClaudeEnabled && settings.ClaudeAccounts?["personal"] == false && !settings.ClaudeAccounts.ContainsKey("team"),
                 "계정 활성화는 폴더 키로 저장하고 기존 ClaudeEnabled는 변경하지 않음");
@@ -315,13 +342,13 @@ internal static class ServiceConnectionChecks
             settings.Save(settingsFile);
             var restored = MonitorSettings.Load(settingsFile);
             assert(restored.IsClaudeAccountEnabled("team") && !restored.IsClaudeAccountEnabled("personal"), "계정별 활성화 설정 저장·복원");
-            using (var otherCodex = new UsageSource(false, http))
+            using (var otherCodex = new UsageSource(false, cli))
             using (var reopened = new MonitorForm(otherCodex, claudes[0], false, restored, additionalClaude: claudes.Skip(1).ToArray()))
-                assert(claudes[0].Enabled && !claudes[1].Enabled && reopened.DesignSize == new Size(1030, 50), "복원한 설정으로 꺼진 계정 칸 없이 시작");
+                assert(claudes[0].Enabled && !claudes[1].Enabled && reopened.DesignSize == new Size(610, MonitorForm.RowHeight), "복원한 설정으로 꺼진 계정 칸 없이 시작");
             form.ClickTrayService(2);
             assert(claudes[1].Enabled && settings.ClaudeAccounts!["personal"], "트레이 항목으로 해당 계정만 다시 켜기");
             form.ClickTrayService(1);
-            assert(!claudes[0].Enabled && claudes[1].Enabled && form.DesignSize == new Size(1030, 50), "트레이 항목으로 다른 계정만 끄기");
+            assert(!claudes[0].Enabled && claudes[1].Enabled && form.DesignSize == new Size(610, MonitorForm.RowHeight), "트레이 항목으로 다른 계정만 끄기");
             form.ClickTrayService(1);
             File.WriteAllText(settingsFile, "{\"ClaudeEnabled\":false,\"CodexEnabled\":true}");
             restored = MonitorSettings.Load(settingsFile);

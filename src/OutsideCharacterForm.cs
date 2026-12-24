@@ -56,13 +56,15 @@ internal sealed class OutsideCharacterForm : Form
         }
     }
 
+    internal static string Title => Lang.T("AI 사용량 모니터 · 외부 캐릭터", "AI Usage Monitor · outside character");
+
     internal OutsideCharacterForm()
     {
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        Text = "AI 사용량 모니터 · 외부 캐릭터";
+        Text = Title;
         Cursor = Cursors.Hand;
         captureTimer.Tick += (_, _) => { if ((GetAsyncKeyState(0x1B) & 0x8000) != 0) CancelPointer(); };
     }

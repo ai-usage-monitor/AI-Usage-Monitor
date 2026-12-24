@@ -231,10 +231,10 @@ internal static class CharacterDisplayChecks
     {
         using var codex = new UsageSource(false);
         using var claude = new UsageSource(true);
-        using var gemini = new UsageSource(ServiceKind.Gemini);
-        var settings = new MonitorSettings { CodexEnabled = false, ClaudeEnabled = false, GeminiEnabled = false,
+        using var antigravity = new UsageSource(ServiceKind.Antigravity);
+        var settings = new MonitorSettings { CodexEnabled = false, ClaudeEnabled = false, AntigravityEnabled = false,
             VisualEffects = false, CharacterDisplay = CharacterDisplay.None };
-        using var form = new MonitorForm(codex, claude, false, settings, gemini);
+        using var form = new MonitorForm(codex, claude, false, settings, antigravity);
         form.Show();
         Application.DoEvents();
         using var blank = new Bitmap(form.Width, form.Height);

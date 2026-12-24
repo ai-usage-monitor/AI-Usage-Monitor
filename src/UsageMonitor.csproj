@@ -17,11 +17,13 @@
   <ItemGroup>
     <InternalsVisibleTo Include="RefreshChecks" />
     <InternalsVisibleTo Include="MotionChecks" />
-    <Compile Remove="DistributionClaudeAuth.cs;ClaudeConnectionChecks.cs" />
+    <InternalsVisibleTo Include="PlanChecks" />
+    <InternalsVisibleTo Include="UsageCliChecks" />
     <EmbeddedResource Include="Assets\AppIcon.ico" LogicalName="AppIcon.ico" />
-    <EmbeddedResource Include="Assets\Gpt.png" LogicalName="GptLogo.png" />
-    <EmbeddedResource Include="Assets\Claude.png" LogicalName="ClaudeLogo.png" />
-    <EmbeddedResource Include="Assets\Gemini.png" LogicalName="GeminiLogo.png" />
+    <EmbeddedResource Include="Assets\Mark-claude.png" LogicalName="Mark-claude.png" />
+    <EmbeddedResource Include="Assets\Mark-codex.png" LogicalName="Mark-codex.png" />
+    <EmbeddedResource Include="Assets\Mark-gemini.png" LogicalName="Mark-gemini.png" />
+    <EmbeddedResource Include="Assets\Mark-antigravity.png" LogicalName="Mark-antigravity.png" />
     <EmbeddedResource Include="Assets\Office3dIntro.jpg" LogicalName="Office3dIntro.jpg" />
     <EmbeddedResource Include="Assets\DuckWalkSheet.png" LogicalName="DuckWalkSheet.png" />
     <EmbeddedResource Include="Assets\ChubbyBabyPenguin.gif" LogicalName="ChubbyBabyPenguin.gif" />

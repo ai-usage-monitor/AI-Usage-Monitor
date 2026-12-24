@@ -79,7 +79,7 @@ internal static class AppUpdater
         if (!Regex.IsMatch(tag, @"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$") ||
             !Version.TryParse(tag[1..], out var version) || version <= current) return null;
         if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("새 릴리스에 검증 가능한 Windows 실행 파일이 없습니다.");
+            throw new InvalidDataException(Lang.T("새 릴리스에 검증 가능한 Windows 실행 파일이 없습니다.", "The new release has no verifiable Windows program."));
         string expectedUrl = Repository + "/releases/download/" + tag + "/" + AssetName;
         foreach (var asset in assets.EnumerateArray())
         {
@@ -95,7 +95,7 @@ internal static class AppUpdater
                 return new UpdateRelease(version, new Uri(expectedUrl), digest[7..], size, UpdateNoticeStore.BoundNotes(notes));
             }
         }
-        throw new InvalidDataException("새 릴리스의 Windows 실행 파일, 다운로드 주소 또는 SHA256 정보를 검증할 수 없습니다.");
+        throw new InvalidDataException(Lang.T("새 릴리스의 Windows 실행 파일, 다운로드 주소 또는 SHA256 정보를 검증할 수 없습니다.", "Cannot verify the new release's Windows program, download address or SHA256."));
     }
 
     // The caller exits only after the verified payload and installer are ready.
@@ -103,12 +103,12 @@ internal static class AppUpdater
     {
         // Refresh trusted metadata rather than trusting stale UI state or a caller-created record.
         var latest = await CheckAsync(cancellation);
-        if (!SamePayload(latest, release)) throw new InvalidOperationException("릴리스 정보가 변경되었습니다. 업데이트를 다시 확인하세요.");
-        string target = Environment.ProcessPath ?? throw new InvalidOperationException("실행 파일 경로를 확인할 수 없습니다.");
+        if (!SamePayload(latest, release)) throw new InvalidOperationException(Lang.T("릴리스 정보가 변경되었습니다. 업데이트를 다시 확인하세요.", "The release information changed. Check for updates again."));
+        string target = Environment.ProcessPath ?? throw new InvalidOperationException(Lang.T("실행 파일 경로를 확인할 수 없습니다.", "Cannot find the program file path."));
         string executableName = Path.GetFileName(target);
         if (!string.Equals(executableName, "AI Usage Monitor.exe", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(executableName, AssetName, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("배포된 AI Usage Monitor.exe 또는 AI-Usage-Monitor-win-x64.exe에서 업데이트를 실행하세요.");
+            throw new InvalidOperationException(Lang.T("배포된 AI Usage Monitor.exe 또는 AI-Usage-Monitor-win-x64.exe에서 업데이트를 실행하세요.", "Run the update from the released AI Usage Monitor.exe or AI-Usage-Monitor-win-x64.exe."));
         string stage = Path.Combine(Path.GetDirectoryName(target)!, ".ai-usage-update-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage); // Fail before download if this installation folder is read-only.
         bool started = false;
@@ -129,15 +129,16 @@ internal static class AppUpdater
             foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
                 "-ParentId", Environment.ProcessId.ToString(), "-Target", target, "-ExpectedHash", release.Sha256 })
                 start.ArgumentList.Add(argument);
-            using var helper = Process.Start(start) ?? throw new InvalidOperationException("업데이트 도우미를 시작할 수 없습니다.");
+            if (Lang.English) start.ArgumentList.Add("-English");
+            using var helper = Process.Start(start) ?? throw new InvalidOperationException(Lang.T("업데이트 도우미를 시작할 수 없습니다.", "Cannot start the update helper."));
             // The helper signals that PowerShell policy and script parsing succeeded before we close the app.
             string ready = Path.Combine(stage, "ready");
             for (int i = 0; i < 100 && !File.Exists(ready); i++)
             {
-                if (helper.HasExited) throw new InvalidOperationException("업데이트 도우미가 종료되었습니다. 폴더 권한이나 PowerShell 정책을 확인하세요.");
+                if (helper.HasExited) throw new InvalidOperationException(Lang.T("업데이트 도우미가 종료되었습니다. 폴더 권한이나 PowerShell 정책을 확인하세요.", "The update helper stopped. Check the folder permissions or PowerShell policy."));
                 await Task.Delay(100, cancellation);
             }
-            if (!File.Exists(ready)) throw new InvalidOperationException("업데이트 도우미 응답 시간이 초과되었습니다.");
+            if (!File.Exists(ready)) throw new InvalidOperationException(Lang.T("업데이트 도우미 응답 시간이 초과되었습니다.", "The update helper did not answer in time."));
             started = true;
         }
         finally
@@ -161,16 +162,16 @@ internal static class AppUpdater
                 using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellation);
                 if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
                 {
-                    var location = response.Headers.Location ?? throw new InvalidDataException("다운로드 이동 주소가 없습니다.");
+                    var location = response.Headers.Location ?? throw new InvalidDataException(Lang.T("다운로드 이동 주소가 없습니다.", "The download redirect has no address."));
                     url = new Uri(url, location);
                     if (url.Scheme != "https" || !url.IsDefaultPort || url.UserInfo.Length != 0 ||
                         (url.Host != "release-assets.githubusercontent.com" && url.Host != "objects.githubusercontent.com"))
-                        throw new InvalidDataException("허용되지 않은 업데이트 다운로드 서버입니다.");
+                        throw new InvalidDataException(Lang.T("허용되지 않은 업데이트 다운로드 서버입니다.", "The update download server is not allowed."));
                     continue;
                 }
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength is long size && size != release.Size)
-                    throw new InvalidDataException("업데이트 파일 크기가 일치하지 않습니다.");
+                    throw new InvalidDataException(Lang.T("업데이트 파일 크기가 일치하지 않습니다.", "The update file size does not match."));
                 await using var input = await response.Content.ReadAsStreamAsync(cancellation);
                 await using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
                 {
@@ -181,17 +182,17 @@ internal static class AppUpdater
                     while ((count = await input.ReadAsync(buffer, cancellation)) > 0)
                     {
                         total += count;
-                        if (total > release.Size) throw new InvalidDataException("업데이트 파일이 예상 크기를 초과했습니다.");
+                        if (total > release.Size) throw new InvalidDataException(Lang.T("업데이트 파일이 예상 크기를 초과했습니다.", "The update file is larger than expected."));
                         hash.AppendData(buffer, 0, count);
                         await output.WriteAsync(buffer.AsMemory(0, count), cancellation);
                         received?.Invoke(total);
                     }
                     if (total != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("업데이트 파일의 SHA256 검증에 실패했습니다.");
+                        throw new InvalidDataException(Lang.T("업데이트 파일의 SHA256 검증에 실패했습니다.", "The update file failed the SHA256 check."));
                 }
                 return;
             }
-            throw new InvalidDataException("업데이트 다운로드 이동 횟수를 초과했습니다.");
+            throw new InvalidDataException(Lang.T("업데이트 다운로드 이동 횟수를 초과했습니다.", "The update download redirected too many times."));
         }
         catch
         {
@@ -201,7 +202,7 @@ internal static class AppUpdater
     }
 
     internal const string InstallerScript = """
-        param([int]$ParentId, [string]$Target, [string]$ExpectedHash)
+        param([int]$ParentId, [string]$Target, [string]$ExpectedHash, [switch]$English)
         $ErrorActionPreference = 'Stop'
         $stage = [IO.Path]::GetFullPath($PSScriptRoot)
         $Target = [IO.Path]::GetFullPath($Target)
@@ -242,7 +243,10 @@ internal static class AppUpdater
             }
             [IO.File]::WriteAllText((Join-Path $stage 'error.txt'), $details)
             Add-Type -AssemblyName System.Windows.Forms
-            [System.Windows.Forms.MessageBox]::Show("업데이트를 완료하지 못했습니다. 기존 실행 파일과 백업을 확인하세요.`r`n" + $stage + "`r`n" + $details, 'AI Usage Monitor 업데이트') | Out-Null
+            $message = '업데이트를 완료하지 못했습니다. 기존 실행 파일과 백업을 확인하세요.'
+            $title = 'AI Usage Monitor 업데이트'
+            if ($English) { $message = 'The update did not finish. Check the program file and the backup.'; $title = 'AI Usage Monitor update' }
+            [System.Windows.Forms.MessageBox]::Show($message + "`r`n" + $stage + "`r`n" + $details, $title) | Out-Null
             exit 1
         }
         """;

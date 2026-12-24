@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/OrangeWalker.cs" Link="OrangeWalker.cs" />
+    <Compile Include="../../src/Lang.cs" Link="Lang.cs" />
     <Compile Include="../../src/CharacterEffect.cs" Link="CharacterEffect.cs" />
     <Compile Include="../../src/PetChecks.cs" Link="PetChecks.cs" />
     <EmbeddedResource Include="../../src/Assets/DuckWalkSheet.png" LogicalName="DuckWalkSheet.png" />

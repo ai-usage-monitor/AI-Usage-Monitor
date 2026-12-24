@@ -1,8 +1,4 @@
 using System.Globalization;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace UsageMonitor;
@@ -16,7 +12,7 @@ internal sealed record Quota(double Used, DateTimeOffset? Reset)
 /// <summary>Model-scoped weekly limit (e.g. Fable) from the Claude usage response's <c>limits</c> array.</summary>
 internal sealed record ScopedQuota(string Label, Quota Quota);
 
-internal enum ServiceKind { Codex, Claude, Gemini }
+internal enum ServiceKind { Codex, Claude, Antigravity, Gemini }
 
 internal sealed record Snapshot(Quota? FiveHour, Quota? Weekly, DateTimeOffset Retrieved,
     string? PrimaryLabel = null, string? SecondaryLabel = null, bool CodexPro = false, string? PlanLabel = null,
@@ -27,59 +23,25 @@ internal sealed record Snapshot(Quota? FiveHour, Quota? Weekly, DateTimeOffset R
 
 internal static class UsageParser
 {
-    internal static string? ClaudeResponsePlan(JsonElement response)
+    /// <summary>Plan of <c>claude auth status</c>: subscriptionType and planTier ("max_5x").</summary>
+    internal static string? ClaudePlan(JsonElement status)
     {
-        foreach (var key in new[] { "subscription_type", "plan_type" })
-        {
-            var plan = Property(response, key);
-            if (plan.ValueKind != JsonValueKind.String) continue;
-            string? label = plan.GetString()?.ToLowerInvariant() switch
-            {
-                "free" => "Free",
-                "pro" => "Pro",
-                "max" => "Max",
-                "team" => "Team",
-                "enterprise" => "Enterprise",
-                _ => null
-            };
-            if (label is not null) return label;
-        }
-        return null;
-    }
-
-    internal static string? ClaudePlan(JsonElement metadata)
-    {
-        var subscription = Property(metadata, "subscriptionType");
+        var subscription = Property(status, "subscriptionType");
         if (subscription.ValueKind != JsonValueKind.String) return null;
-        var tier = Property(metadata, "rateLimitTier");
+        var tier = Property(status, "planTier");
         return subscription.GetString()?.ToLowerInvariant() switch
         {
             "free" => "Free",
             "pro" => "Pro",
-            "max" => tier.ValueKind == JsonValueKind.String ? tier.GetString() switch
+            "max" => (tier.ValueKind == JsonValueKind.String ? tier.GetString() : null) switch
             {
-                "default_claude_max_5x" => "Max 5x",
-                "default_claude_max_20x" => "Max 20x",
+                "max_5x" => "Max 5x",
+                "max_20x" => "Max 20x",
                 _ => "Max"
-            } : "Max",
+            },
+            "ultra" => "Ultra",
             "team" => "Team",
             "enterprise" => "Enterprise",
-            _ => null
-        };
-    }
-
-    internal static string? ClaudeOrganizationPlan(JsonElement organization)
-    {
-        string? plan = ClaudeResponsePlan(organization);
-        if (plan is not null) return plan;
-        var type = Property(organization, "organization_type");
-        if (type.ValueKind != JsonValueKind.String) return null;
-        return type.GetString() switch
-        {
-            "claude_pro" => "Pro",
-            "claude_max" => "Max",
-            "claude_team" => "Team",
-            "claude_enterprise" => "Enterprise",
             _ => null
         };
     }
@@ -104,51 +66,26 @@ internal static class UsageParser
         return new Quota(percent, reset);
     }
 
-    /// <summary>Reads <c>limits[kind=weekly_scoped]</c> items that name a model; anything missing or malformed is skipped.</summary>
-    internal static IReadOnlyList<ScopedQuota> ClaudeScopedWeekly(JsonElement root)
-    {
-        var result = new List<ScopedQuota>();
-        var limits = Property(root, "limits");
-        if (limits.ValueKind != JsonValueKind.Array) return result;
-        foreach (var item in limits.EnumerateArray())
-        {
-            var kind = Property(item, "kind");
-            if (kind.ValueKind != JsonValueKind.String || kind.GetString() != "weekly_scoped") continue;
-            var name = Property(Property(Property(item, "scope"), "model"), "display_name");
-            string? label = name.ValueKind == JsonValueKind.String ? name.GetString()?.Trim() : null;
-            if (string.IsNullOrEmpty(label)) continue;
-            var precise = Property(item, "percent_precise");
-            var quota = ParseWindow(item, precise.ValueKind == JsonValueKind.Number ? "percent_precise" : "percent", "resets_at", false)
-                ?? ParseWindow(item, "percent", "resets_at", false);
-            if (quota is not null) result.Add(new ScopedQuota(label, quota));
-        }
-        return result;
-    }
-
-    private static bool TryGetInt64Safe(this JsonElement element, out long value)
+    internal static bool TryGetInt64Safe(this JsonElement element, out long value)
     {
         value = 0;
         return element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out value);
     }
 
-    public static Snapshot Parse(JsonElement root, bool claude, DateTimeOffset timestamp)
+    /// <summary>The <c>account/rateLimits/read</c> result of the Codex CLI; windows are told apart by their length.</summary>
+    internal static Snapshot Codex(JsonElement root, DateTimeOffset timestamp)
     {
-        if (claude) return new Snapshot(
-            ParseWindow(Property(root, "five_hour"), "utilization", "resets_at", false),
-            ParseWindow(Property(root, "seven_day"), "utilization", "resets_at", false), timestamp,
-            PlanLabel: ClaudeResponsePlan(root), Scoped: ClaudeScopedWeekly(root));
-        var limits = Property(root, "rate_limit");
+        var limits = Property(root, "rateLimits");
         Quota? five = null, week = null, month = null;
-        foreach (var key in new[] { "primary_window", "secondary_window" })
+        foreach (var key in new[] { "primary", "secondary" })
         {
             var window = Property(limits, key);
-            var seconds = Property(window, "limit_window_seconds");
-            if (!seconds.TryGetInt64Safe(out var duration)) continue;
-            var quota = ParseWindow(window, "used_percent", "reset_at", true);
-            if (duration == 18000) five = quota;
-            if (duration == 604800) week = quota;
+            if (!Property(window, "windowDurationMins").TryGetInt64Safe(out var minutes)) continue;
+            var quota = ParseWindow(window, "usedPercent", "resetsAt", true);
+            if (minutes == 300) five = quota;
+            if (minutes == 10080) week = quota;
             // The Free plan reports a single 30-day window instead of 5-hour and weekly ones.
-            if (duration == 2592000) month = quota;
+            if (minutes == 43200) month = quota;
         }
         string? secondaryLabel = null;
         if (week is null && month is not null)
@@ -156,7 +93,7 @@ internal static class UsageParser
             week = month;
             secondaryLabel = "월간";
         }
-        var plan = Property(root, "plan_type");
+        var plan = Property(limits, "planType");
         string? planType = plan.ValueKind == JsonValueKind.String ? plan.GetString()?.ToLowerInvariant() : null;
         string? planLabel = planType switch
         {
@@ -175,42 +112,113 @@ internal static class UsageParser
         return new Snapshot(five, week, timestamp, SecondaryLabel: secondaryLabel,
             CodexPro: planType is "pro" or "prolite" or "promax", PlanLabel: planLabel);
     }
+
+    /// <summary>
+    /// The newest limits in the end of a Codex session file: it tells them after every answer, so the CLI need not be started.
+    /// Null: none there, or those of another limit than the account's own.
+    /// </summary>
+    internal static Snapshot? CodexLog(string text)
+    {
+        foreach (var line in text.Split('\n').Reverse())
+        {
+            if (!line.Contains("\"rate_limits\"")) continue;
+            try
+            {
+                using var json = JsonDocument.Parse(line);
+                var payload = Property(json.RootElement, "payload");
+                var limits = Property(payload, "rate_limits");
+                var id = Property(limits, "limit_id");
+                if (limits.ValueKind != JsonValueKind.Object || id.ValueKind == JsonValueKind.String && id.GetString() != "codex" ||
+                    !DateTimeOffset.TryParse(Property(json.RootElement, "timestamp").GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal, out var at)) continue;
+                object? Window(string name) => Property(limits, name) is { ValueKind: JsonValueKind.Object } window
+                    ? new { usedPercent = Property(window, "used_percent"), windowDurationMins = Property(window, "window_minutes"), resetsAt = Property(window, "resets_at") } : null;
+                var plan = Property(limits, "plan_type");
+                using var same = JsonDocument.Parse(JsonSerializer.Serialize(new { rateLimits = new { primary = Window("primary"), secondary = Window("secondary"),
+                    planType = plan.ValueKind == JsonValueKind.String ? plan.GetString() : null } }));
+                var snapshot = Codex(same.RootElement, at);
+                if (snapshot.FiveHour is not null || snapshot.Weekly is not null) return snapshot;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException) { } // half a line, or another shape
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The answer of <c>agy usage --json</c>: groups of models with a weekly and maybe a five-hour limit; per group the lowest share
+    /// left counts (same as the 3D office). Both groups: two gauges. One group: only the second one, like a lone weekly limit.
+    /// </summary>
+    internal static Snapshot Antigravity(JsonElement root, DateTimeOffset timestamp)
+    {
+        var groups = Property(Property(Property(root, "command"), "data"), "groups");
+        if (groups.ValueKind != JsonValueKind.Array) groups = Property(root, "groups");
+        Quota? gemini = null, other = null;
+        foreach (var group in groups.ValueKind == JsonValueKind.Array ? groups.EnumerateArray().ToArray() : [])
+        {
+            var limits = Property(group, "buckets");
+            if (limits.ValueKind != JsonValueKind.Array) continue;
+            string name = (Text(group, "name") + " " + Text(limits.EnumerateArray().FirstOrDefault(), "id")).ToLowerInvariant();
+            bool isGemini = name.Contains("gemini");
+            if (!isGemini && !new[] { "claude", "gpt", "3p", "third" }.Any(name.Contains)) continue;
+            foreach (var limit in limits.EnumerateArray())
+            {
+                var left = Property(limit, "remaining_fraction");
+                if (Property(limit, "disabled").ValueKind == JsonValueKind.True || left.ValueKind != JsonValueKind.Number ||
+                    !left.TryGetDouble(out double share) || !(share >= 0 && share <= 1)) continue;
+                // "0001-01-01" stands for no reset time.
+                DateTimeOffset? reset = DateTimeOffset.TryParse(Text(limit, "reset_time"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) &&
+                    date.Year > 1970 ? date : null;
+                var quota = new Quota(Math.Round((1 - share) * 100, 2), reset);
+                if (isGemini) { if (gemini is null || quota.Used > gemini.Used) gemini = quota; }
+                else if (other is null || quota.Used > other.Used) other = quota;
+            }
+        }
+        const string geminiName = "Gemini", otherName = "Claude·GPT";
+        return gemini is not null && other is not null
+            ? new Snapshot(gemini, other, timestamp, geminiName, otherName)
+            : new Snapshot(null, gemini ?? other, timestamp, SecondaryLabel: gemini is not null ? geminiName : otherName);
+    }
+
+    private static string? Text(JsonElement item, string name)
+    {
+        var value = Property(item, name);
+        return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    }
 }
 
 internal sealed class UsageSource : IDisposable
 {
-    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(15) };
-    private readonly HttpClient http;
-    private readonly Func<ClaudeDesktopCredential?> desktopAuth;
-    private readonly bool desktopOnly;
-    private readonly Func<string, CancellationToken, Task> renewClaude;
+    private readonly IUsageCli cli;
     private readonly List<FileSystemWatcher> watchers = new();
     private readonly string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    /// <summary>Profile folder holding <c>.cache/claude-dashboard</c>; settable so checks never touch the real cache.</summary>
-    internal string DashboardHome { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private readonly string codexHome;
     private readonly string claudeHome;
     private readonly CancellationTokenSource lifetime = new();
     private CancellationToken cancellation;
     private CancellationTokenSource? currentRequest;
     private int activity;
+    private int signedIn;
+    private long lastActivity;
+    private string? changedFile;
+    private long fileReadAt, toldAt = long.MinValue / 2;
+    private bool look;
+    private int failures;
+    private bool healthy;
     private bool fetching;
     private TaskCompletionSource? fetchFinished;
     private Task? refreshTask;
     public bool Refreshing { get; private set; }
-    private bool desktopConnection;
     private DateTimeOffset nextRequest;
-    private DateTimeOffset rateLimitedUntil;
     private DateTimeOffset lastRequest;
     private string? identity;
-    private string? claudeCache;
-    private string? claudePlanLabel;
-    private string? claudePlanDetail;
-    private bool claudePlanChecked;
+    private string? claudePlan;
+    private string? claudePlanFor;
+    private DateTimeOffset claudePlanAt;
     public ServiceKind Kind { get; }
     public bool Claude => Kind == ServiceKind.Claude;
+    public bool Antigravity => Kind == ServiceKind.Antigravity;
     public bool Gemini => Kind == ServiceKind.Gemini;
+    internal Func<bool, CancellationToken, Task<(Snapshot Data, DateTimeOffset Next)>> GeminiUsage { get; init; } = GeminiWeb.Shared.ReadAsync;
     public string Name => Kind.ToString();
     /// <summary>Set only when several Claude accounts are shown; null keeps the single-account look.</summary>
     public string? AccountLabel { get; private set; }
@@ -230,6 +238,29 @@ internal sealed class UsageSource : IDisposable
     public Snapshot? Data { get; private set; }
     public string Status { get; private set; } = "연결 중";
     public bool Failed { get; private set; }
+    /// <summary>The official CLI is missing or too old: the panel and the information window say so.</summary>
+    public bool NeedsCli { get; private set; }
+    public bool CliOutdated { get; private set; }
+    /// <summary>Nobody can see the numbers (screen locked): nothing is asked until that ends.</summary>
+    internal bool Away { get; private set; }
+    internal void SetAway(bool away)
+    {
+        if (Away == away) return;
+        Away = away;
+        if (!away) Look();
+    }
+
+    /// <summary>Someone looks at the window: numbers older than a minute are asked now. Waits after errors stay.</summary>
+    internal void Look()
+    {
+        if (!Enabled || Away || !healthy || Data is null || DateTimeOffset.UtcNow - Data.Retrieved < TimeSpan.FromMinutes(1)) return;
+        look = true;
+        if (nextRequest > DateTimeOffset.UtcNow) nextRequest = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>At rest: every 2 minutes, with nobody at the computer every 5. New work is noticed at once.</summary>
+    internal static TimeSpan Rest(bool gone) => TimeSpan.FromMinutes(gone ? 5 : 2);
+
     internal bool HasActivity => Volatile.Read(ref activity) != 0;
     public event Action? Changed;
 
@@ -237,13 +268,27 @@ internal sealed class UsageSource : IDisposable
     {
         if (Enabled == enabled) return;
         Enabled = enabled;
-        currentRequest?.Cancel();
-        Data = null;
-        Detail = null;
-        claudeCache = null;
-        identity = null;
+        ForgetAccount();
         Failed = false;
         Status = enabled ? "연결 중" : "비활성";
+        Reconnect();
+        Changed?.Invoke();
+    }
+
+    private void ForgetAccount()
+    {
+        Data = null;
+        Detail = null;
+        identity = claudePlan = claudePlanFor = null;
+    }
+
+    /// <summary>Someone else signed in to this folder: their numbers, asked at once.</summary>
+    internal void AccountChanged()
+    {
+        if (!Enabled || Connecting || lifetime.IsCancellationRequested) return;
+        ForgetAccount();
+        Failed = false;
+        Status = "연결 중";
         Reconnect();
         Changed?.Invoke();
     }
@@ -253,6 +298,8 @@ internal sealed class UsageSource : IDisposable
         currentRequest?.Cancel();
         nextRequest = default;
         lastRequest = default;
+        healthy = NeedsCli = CliOutdated = false;
+        failures = 0;
         Interlocked.Exchange(ref activity, 1);
     }
 
@@ -276,7 +323,7 @@ internal sealed class UsageSource : IDisposable
             if (!Enabled || Connecting || lifetime.IsCancellationRequested) return;
             Status = "로그인·사용량 확인 중";
             Changed?.Invoke();
-            if (Claude && claudePlanLabel is null) claudePlanChecked = false;
+            claudePlanFor = null; // a manual refresh also asks for the plan again
             await TickAsync(true);
             if (!Failed && Data is not null) Status = "연결 확인됨 · 방금 갱신";
         }
@@ -292,398 +339,184 @@ internal sealed class UsageSource : IDisposable
         if (Connecting == connecting) return;
         Connecting = connecting;
         Reconnect();
-        if (connecting)
-        {
-            Data = null;
-            Detail = null;
-            claudeCache = null;
-            identity = null;
-        }
+        if (connecting) ForgetAccount();
         Failed = false;
         Status = !Enabled ? "비활성" : connecting ? "브라우저 로그인 대기 중" : "연결 중";
         Changed?.Invoke();
     }
 
-    public UsageSource(bool claude, HttpClient? httpClient = null, string? claudeDirectory = null,
-        Func<ClaudeDesktopCredential?>? desktopReader = null, bool desktopOnly = false,
-        Func<string, CancellationToken, Task>? claudeRenewal = null)
-        : this(claude ? ServiceKind.Claude : ServiceKind.Codex, httpClient, claudeDirectory, desktopReader, desktopOnly, claudeRenewal) { }
+    public UsageSource(bool claude, IUsageCli? cli = null, string? claudeDirectory = null)
+        : this(claude ? ServiceKind.Claude : ServiceKind.Codex, cli, claudeDirectory) { }
 
-    public UsageSource(ServiceKind kind, HttpClient? httpClient = null, string? claudeDirectory = null,
-        Func<ClaudeDesktopCredential?>? desktopReader = null, bool desktopOnly = false,
-        Func<string, CancellationToken, Task>? claudeRenewal = null)
+    public UsageSource(ServiceKind kind, IUsageCli? cli = null, string? claudeDirectory = null)
     {
         Kind = kind;
-        http = httpClient ?? Client;
-        desktopAuth = desktopReader ?? ClaudeDesktopAuth.Read;
-        this.desktopOnly = desktopOnly;
-        renewClaude = claudeRenewal ?? ClaudeAuthRenewal.RenewAsync;
+        this.cli = cli ?? UsageCli.Shared;
         cancellation = lifetime.Token;
         codexHome = Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(home, ".codex");
         claudeHome = claudeDirectory ?? Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(home, ".claude");
-        if (Gemini)
-        {
-            Watch(Path.Combine(home, ".gemini"), "oauth_creds.json", false);
-        }
-        else
-        {
-            Watch(Path.Combine(Claude ? claudeHome : codexHome, Claude ? "projects" : "sessions"), "*.jsonl", true);
-            Watch(Claude ? claudeHome : codexHome, Claude ? ".credentials.json" : "auth.json", false);
-            if (Claude) Watch(Path.Combine(home, ".cache", "claude-dashboard"), "cache-*.json", false);
-        }
+        if (Gemini) return; // a web page: no folder tells that it is used
+        // Its conversations; asking for the usage does not write there.
+        if (Antigravity) { Watch(Path.Combine(home, ".gemini", "antigravity-cli", "brain"), "*.jsonl", true); return; }
+        Watch(Path.Combine(Claude ? claudeHome : codexHome, Claude ? "projects" : "sessions"), "*.jsonl", true);
+        Watch(Claude ? claudeHome : codexHome, Claude ? ".credentials.json" : "auth.json", false, signIn: true);
     }
 
-    internal static bool RequestDue(bool desktop, bool active, DateTimeOffset now, DateTimeOffset next, DateTimeOffset last) =>
-        now >= next && (desktop || active || now - last >= TimeSpan.FromSeconds(60));
-
-    private sealed class LoginException : InvalidOperationException
+    /// <summary>
+    /// One question starts a program (about 3 s of processor time). Files changed and quiet for 5 s = an answer ended or paused:
+    /// 30 s after the last question; still working: 60 s; at rest: <paramref name="next"/> (Rest). Errors keep their own wait.
+    /// </summary>
+    internal static bool RequestDue(bool healthy, bool active, TimeSpan quiet, DateTimeOffset now, DateTimeOffset next, DateTimeOffset last)
     {
-        public LoginException(string message) : base(message) { }
+        if (now >= next) return true;
+        return healthy && active && now - last >= TimeSpan.FromSeconds(quiet >= TimeSpan.FromSeconds(5) ? 30 : 60);
     }
 
-    private sealed class AccessException(string message) : InvalidOperationException(message) { }
-    private sealed class RateLimitException(string message) : InvalidOperationException(message) { }
-
-    private async Task<JsonDocument> SendAsync(HttpRequestMessage request)
+    /// <summary>The numbers Codex wrote with its last answer, when they are newer and of the same plan and limits.</summary>
+    private async Task ReadCodexLogAsync()
     {
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.UserAgent.ParseAdd(Kind == ServiceKind.Codex ? "codex-cli" : "AIUsageMonitor/1.0.0");
-        using var response = await http.SendAsync(request, cancellation);
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        if (!healthy || Data is null || Environment.TickCount64 - fileReadAt < 2000 || Interlocked.Exchange(ref changedFile, null) is not { } file) return;
+        fileReadAt = Environment.TickCount64;
+        var told = await Task.Run(() =>
         {
-            var retry = response.Headers.RetryAfter;
-            var delay = retry?.Delta ?? (retry?.Date is { } date ? date - DateTimeOffset.UtcNow : TimeSpan.FromMinutes(2));
-            nextRequest = DateTimeOffset.UtcNow.AddSeconds(Math.Clamp(delay.TotalSeconds, 60, 3600));
-            rateLimitedUntil = nextRequest;
-            throw new RateLimitException(Claude ? $"조회 제한 · {nextRequest.ToLocalTime():HH:mm:ss} 재시도" : "조회 제한 · 자동 재시도");
-        }
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-        {
-            if (Gemini && response.StatusCode == HttpStatusCode.Forbidden)
-                throw new LoginException("Gemini API 접근 미지원 (403)");
-            if (Claude && response.StatusCode == HttpStatusCode.Forbidden)
+            try
             {
-                nextRequest = DateTimeOffset.UtcNow.AddMinutes(1);
-                throw new AccessException(request.RequestUri?.Host == "claude.ai" ?
-                    "Claude 앱 사용량 접근 제한 (403) · 자동 재시도" : "Claude 사용량 접근 제한 (403) · 자동 재시도");
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                stream.Seek(-Math.Min(stream.Length, 128 * 1024), SeekOrigin.End);
+                using var reader = new StreamReader(stream);
+                return UsageParser.CodexLog(reader.ReadToEnd());
             }
-            throw new LoginException(request.RequestUri?.Host == "claude.ai" ?
-                "Claude 앱 로그인 확인 필요" : Name + " 로그인 확인 필요");
-        }
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"조회 실패 ({(int)response.StatusCode})");
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+        });
+        if (told is null || fetching || !healthy || Data is not { } shown || lifetime.IsCancellationRequested || told.Retrieved <= shown.Retrieved || told.Retrieved > DateTimeOffset.UtcNow.AddMinutes(1) ||
+            told.PlanLabel != shown.PlanLabel || told.SecondaryLabel != shown.SecondaryLabel || shown.FiveHour is not null && told.FiveHour is null || shown.Weekly is not null && told.Weekly is null) return;
+        Data = told;
+        toldAt = Environment.TickCount64;
+        lastRequest = DateTimeOffset.UtcNow;
+        nextRequest = lastRequest + Rest(UserIdle.Gone);
+        Changed?.Invoke();
     }
 
     private async Task ReadClaudeAsync()
     {
-        InvalidOperationException? desktopFailure = null;
-        ClaudeDesktopCredential? desktop = null;
-        try { desktop = await Task.Run(desktopAuth, cancellation); }
-        catch (InvalidOperationException error) { desktopFailure = error; }
-        cancellation.ThrowIfCancellationRequested();
-        if (desktop is not null)
-        {
-            desktopConnection = true;
-            try
-            {
-                await ReadClaudeDesktopAsync(desktop);
-                return;
-            }
-            catch (LoginException error) { Data = null; claudeCache = null; desktopFailure = error; }
-            catch (AccessException error) { desktopFailure = error; }
-            // Rate limits and transient failures retain this authentication source and its backoff.
-        }
-        if (desktopOnly)
-        {
-            if (desktopFailure is not null) throw desktopFailure;
-            throw new LoginException("Claude 앱 로그인 필요");
-        }
-        string? token = null;
-        string? planLabel = null;
-        bool codeReadFailed = false;
-        string? renewalNotice = null;
-        bool expired = false, canRenew = false, expiryKnown = false;
-        void ReadCodeLogin()
-        {
-            using var auth = ReadJson(Path.Combine(claudeHome, ".credentials.json"));
-            var tokens = UsageParser.Property(auth.RootElement, "claudeAiOauth");
-            planLabel = UsageParser.ClaudePlan(tokens);
-            var node = UsageParser.Property(tokens, "accessToken");
-            token = node.ValueKind == JsonValueKind.String ? node.GetString() : null;
-            var expiry = UsageParser.Property(tokens, "expiresAt");
-            expiryKnown = expiry.ValueKind == JsonValueKind.Number && expiry.TryGetInt64(out _);
-            expired = expiryKnown && expiry.GetInt64() <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var refresh = UsageParser.Property(tokens, "refreshToken");
-            canRenew = refresh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(refresh.GetString());
-        }
-        try
-        {
-            ReadCodeLogin();
-            if (expired && canRenew)
-            {
-                nextRequest = DateTimeOffset.UtcNow.AddMinutes(1);
-                try { await renewClaude(claudeHome, cancellation); }
-                catch (InvalidOperationException error) { renewalNotice = error.Message; }
-                ReadCodeLogin();
-            }
-            // Local expiry metadata can lag behind the official client's login state.
-            // Only the usage server can confirm whether this access token is accepted.
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        { codeReadFailed = error is not FileNotFoundException and not DirectoryNotFoundException; }
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            desktopConnection = false;
-            try
-            {
-                await ReadClaudeBearerAsync(token, "자동 갱신 · Code", planLabel);
-                return;
-            }
-            catch (LoginException)
-            {
-                desktopConnection = true;
-                Data = null;
-                claudeCache = null;
-                if (desktopFailure is not null && desktopFailure is not LoginException) throw desktopFailure;
-                throw new LoginException(renewalNotice ?? (expired ? "Claude Code 인증 만료 · 브라우저 로그인 필요" :
-                    "Claude Code 인증 확인 필요 · 브라우저 로그인"));
-            }
-        }
-        desktopConnection = true;
-        if (desktopFailure is not null) throw desktopFailure;
-        if (codeReadFailed) throw new InvalidOperationException("Claude Code 인증 파일 읽기 실패 · 자동 재시도");
-        throw new LoginException("Claude Code 로그인 필요 · 앱 로그인과 별도");
-    }
-
-    private async Task ReadClaudeDesktopAsync(ClaudeDesktopCredential desktop)
-    {
-        if (!string.IsNullOrWhiteSpace(desktop.Bearer))
-        {
-            try
-            {
-                await ReadClaudeBearerAsync(desktop.Bearer, "자동 갱신 · 앱", organization: desktop.Organization);
-                return;
-            }
-            catch (LoginException) when (!string.IsNullOrWhiteSpace(desktop.SessionKey)) { Data = null; }
-            catch (AccessException) when (!string.IsNullOrWhiteSpace(desktop.SessionKey)) { }
-        }
-        if (string.IsNullOrWhiteSpace(desktop.SessionKey)) throw new LoginException("Claude 앱 로그인 확인 필요");
-        var organization = desktop.Organization;
-        string? planLabel = null;
-        bool organizationRead = false;
-        HttpRequestMessage WebRequest(string url)
-        {
-            var request = new HttpRequestMessage(HttpMethod.Get, "https://claude.ai" + url);
-            request.Headers.Add("Cookie", "sessionKey=" + desktop.SessionKey);
-            return request;
-        }
-        if (string.IsNullOrWhiteSpace(organization))
-        {
-            using var request = WebRequest("/api/organizations");
-            using var json = await SendAsync(request);
-            if (json.RootElement.ValueKind != JsonValueKind.Array || json.RootElement.GetArrayLength() != 1)
-                throw new LoginException("Claude 앱에서 사용할 조직 선택 필요");
-            var id = UsageParser.Property(json.RootElement[0], "uuid");
-            if (id.ValueKind == JsonValueKind.String) organization = id.GetString();
-            planLabel = UsageParser.ClaudeOrganizationPlan(json.RootElement[0]);
-            organizationRead = true;
-        }
-        if (!Guid.TryParse(organization, out _)) throw new LoginException("Claude 앱 조직 확인 필요");
-        SetIdentity(desktop.SessionKey + ":" + organization);
-        claudeCache = null;
-        using var usageRequest = WebRequest("/api/organizations/" + organization + "/usage");
-        using var usage = await SendAsync(usageRequest);
-        SetClaudeData(usage.RootElement, "자동 갱신 · 앱", 60, planLabel);
-        if (!claudePlanChecked)
-        {
-            if (organizationRead)
-            {
-                claudePlanChecked = true;
-                Detail = claudePlanDetail = "Claude 요금제 정보 없음";
-            }
-            else
-            {
-                using var request = WebRequest("/api/organizations");
-                await ReadClaudePlanAsync(request, root =>
-                {
-                    if (root.ValueKind != JsonValueKind.Array) return null;
-                    var matches = root.EnumerateArray().Where(item =>
-                        UsageParser.Property(item, "uuid") is { ValueKind: JsonValueKind.String } id &&
-                        string.Equals(id.GetString(), organization, StringComparison.OrdinalIgnoreCase)).ToArray();
-                    return matches.Length == 1 ? UsageParser.ClaudeOrganizationPlan(matches[0]) : null;
-                });
-            }
-        }
-    }
-
-    private void SetIdentity(string token)
-    {
-        string current = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
-        if (identity != current)
-        {
-            Data = null;
-            claudePlanLabel = null;
-            claudePlanDetail = null;
-            claudePlanChecked = false;
-        }
+        // Whose numbers these are: the account named in .claude.json (no login data), else the folder.
+        var info = await Task.Run(() => ClaudeAccounts.ReadInfo(ClaudeAccounts.ConfigFileFor(home, claudeHome)), cancellation);
+        string current = info is null ? identity ?? "folder" : info.AccountUuid is null ? "folder" : info.AccountUuid + ":" + info.OrganizationUuid;
+        if (identity is not null && identity != current) { Data = null; claudePlan = null; claudePlanFor = null; }
         identity = current;
-    }
-
-    private async Task ReadClaudeBearerAsync(string token, string status, string? planLabel = null, string? organization = null)
-    {
-        SetIdentity(token + (organization is null ? "" : ":" + organization));
-        claudeCache = status.EndsWith("Code") ? Path.Combine(DashboardHome, ".cache", "claude-dashboard", "cache-" + identity![..16].ToLowerInvariant() + ".json") : null;
-        ReadClaudeCache();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        request.Headers.Add("anthropic-beta", "oauth-2025-04-20");
-        using var json = await SendAsync(request);
-        SetClaudeData(json.RootElement, status, planLabel: planLabel);
-        if (status.EndsWith("앱") && !claudePlanChecked)
-        {
-            if (!Guid.TryParse(organization, out _))
-            {
-                claudePlanChecked = true;
-                Detail = claudePlanDetail = "Claude 요금제 조직 확인 필요";
-                return;
-            }
-            using var profile = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/profile");
-            profile.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            profile.Headers.Add("anthropic-beta", "oauth-2025-04-20");
-            await ReadClaudePlanAsync(profile, root =>
-            {
-                var org = UsageParser.Property(root, "organization");
-                var id = UsageParser.Property(org, "uuid");
-                return id.ValueKind == JsonValueKind.String && string.Equals(id.GetString(), organization, StringComparison.OrdinalIgnoreCase)
-                    ? UsageParser.ClaudeOrganizationPlan(org) : null;
-            });
-        }
-    }
-
-    private async Task ReadClaudePlanAsync(HttpRequestMessage request, Func<JsonElement, string?> parse)
-    {
-        string? plan = null;
-        string detail = "Claude 요금제 정보 확인 불가";
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        try
-        {
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Headers.UserAgent.ParseAdd("AIUsageMonitor/1.0.0");
-            using var response = await http.SendAsync(request, timeout.Token);
-            if (response.IsSuccessStatusCode)
-            {
-                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
-                plan = parse(json.RootElement);
-            }
-            else detail = $"Claude 요금제 조회 실패 ({(int)response.StatusCode}) · 사용량은 정상";
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or JsonException or OperationCanceledException)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            detail = "Claude 요금제 조회 실패 · 사용량은 정상";
-        }
+        string text = await cli.ClaudeUsageAsync(claudeHome, cancellation);
         cancellation.ThrowIfCancellationRequested();
-        claudePlanChecked = true;
-        claudePlanLabel = plan;
-        Detail = claudePlanDetail = plan is null ? detail : null;
-        if (Data is not null) Data = Data with { PlanLabel = plan };
-    }
-
-    private void SetClaudeData(JsonElement root, string status, int pollSeconds = 60, string? planLabel = null)
-    {
-        cancellation.ThrowIfCancellationRequested();
-        var snapshot = UsageParser.Parse(root, true, DateTimeOffset.UtcNow);
-        if (snapshot.FiveHour is null && snapshot.Weekly is null) throw new InvalidOperationException("한도 정보 없음");
-        if ((snapshot.PlanLabel ?? planLabel) is { } knownPlan)
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = UsageText.Claude(text, now, claudePlan);
+        bool numbers = snapshot.FiveHour is not null || snapshot.Weekly is not null;
+        if (numbers) Data = snapshot;
+        // The plan once per account, then every 6 hours. Without numbers the same answer tells a missing login from an unknown text.
+        if (!numbers || claudePlanFor != current || now - claudePlanAt > TimeSpan.FromHours(6))
         {
-            claudePlanLabel = knownPlan;
-            claudePlanChecked = true;
-            claudePlanDetail = null;
+            bool signedIn = false;
+            try
+            {
+                using var status = JsonDocument.Parse(await cli.ClaudeStatusAsync(claudeHome, cancellation));
+                cancellation.ThrowIfCancellationRequested();
+                signedIn = UsageParser.Property(status.RootElement, "loggedIn").ValueKind == JsonValueKind.True;
+                claudePlan = UsageParser.ClaudePlan(status.RootElement);
+                claudePlanFor = current;
+                claudePlanAt = now;
+                if (numbers) Data = snapshot with { PlanLabel = claudePlan };
+            }
+            catch (Exception error) when (numbers && error is (JsonException or UsageCliException)) { } // the numbers count more than the plan
+            if (!numbers) throw signedIn ? new UsageCliException("한도 정보 없음") : new UsageCliException("로그인 필요", login: true);
         }
-        Data = snapshot with { PlanLabel = claudePlanLabel };
-        Detail = claudePlanDetail;
-        Failed = false;
-        Status = status;
-        nextRequest = DateTimeOffset.UtcNow.AddSeconds(pollSeconds);
+        Detail = claudePlan is null ? "요금제 정보 없음" : null;
     }
 
-    private void Watch(string directory, string filter, bool recursive)
+    private async Task ReadCodexAsync()
     {
-        if (!Directory.Exists(directory)) return;
+        using var json = JsonDocument.Parse(await cli.CodexLimitsAsync(codexHome, cancellation));
+        cancellation.ThrowIfCancellationRequested();
+        var account = UsageParser.Property(json.RootElement, "accountId");
+        string current = account.ValueKind == JsonValueKind.String ? account.GetString()! : "";
+        if (identity is not null && identity != current) Data = null;
+        identity = current;
+        var snapshot = UsageParser.Codex(json.RootElement, DateTimeOffset.UtcNow);
+        if (snapshot.FiveHour is null && snapshot.Weekly is null)
+        {
+            // A successful answer without known windows means the earlier plan and quota are no longer current.
+            Data = null;
+            throw new UsageCliException("한도 정보 없음");
+        }
+        Data = snapshot;
+    }
+
+    private async Task ReadAntigravityAsync()
+    {
+        var (account, usage) = await cli.AntigravityUsageAsync(cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        if (identity is not null && identity != account) Data = null;
+        identity = account;
+        using var json = JsonDocument.Parse(usage);
+        var snapshot = UsageParser.Antigravity(json.RootElement, DateTimeOffset.UtcNow);
+        if (snapshot.Weekly is null) throw new UsageCliException("한도 정보 없음");
+        Data = snapshot;
+    }
+
+    // Folders a new installation has not made yet: tried again before each question.
+    private readonly List<(string Directory, string Filter, bool Recursive, bool SignIn)> missing = new();
+
+    private void WatchMissing()
+    {
+        var again = missing.ToArray();
+        missing.Clear();
+        foreach (var (directory, filter, recursive, signIn) in again) Watch(directory, filter, recursive, signIn);
+    }
+
+    /// <param name="signIn">A login file: only that it changed, never its content. A new login is asked about even after failures.</param>
+    private void Watch(string directory, string filter, bool recursive, bool signIn = false)
+    {
+        if (!Directory.Exists(directory)) { missing.Add((directory, filter, recursive, signIn)); return; }
+        void MarkActive(string? file = null)
+        {
+            if (!signIn && file is not null) Interlocked.Exchange(ref changedFile, file);
+            Interlocked.Exchange(ref lastActivity, Environment.TickCount64);
+            Interlocked.Exchange(ref activity, 1);
+            if (signIn) Interlocked.Exchange(ref signedIn, 1);
+        }
         var watcher = new FileSystemWatcher(directory, filter)
         {
             IncludeSubdirectories = recursive,
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
         };
-        watcher.Changed += (_, _) => Interlocked.Exchange(ref activity, 1);
-        watcher.Created += (_, _) => Interlocked.Exchange(ref activity, 1);
-        watcher.Renamed += (_, _) => Interlocked.Exchange(ref activity, 1);
-        watcher.Error += (_, _) => Interlocked.Exchange(ref activity, 1);
+        watcher.Changed += (_, e) => MarkActive(e.FullPath);
+        watcher.Created += (_, e) => MarkActive(e.FullPath);
+        watcher.Renamed += (_, _) => MarkActive();
+        watcher.Error += (_, _) => MarkActive();
         watcher.EnableRaisingEvents = true;
         watchers.Add(watcher);
     }
 
-    internal static JsonDocument ReadJson(string path)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return JsonDocument.Parse(stream);
-    }
-
-    private void ReadClaudeCache()
-    {
-        if (!Claude || claudeCache is null || !File.Exists(claudeCache)) return;
-        try
-        {
-            using var json = ReadJson(claudeCache);
-            var stamp = UsageParser.Property(json.RootElement, "timestamp");
-            if (stamp.ValueKind != JsonValueKind.Number || !stamp.TryGetInt64(out var milliseconds)) return;
-            var date = DateTimeOffset.FromUnixTimeMilliseconds(milliseconds);
-            var now = DateTimeOffset.UtcNow;
-            if (date > now.AddSeconds(5) || date < now.AddMinutes(-2) || (Data is not null && date <= Data.Retrieved)) return;
-            var snapshot = UsageParser.Parse(UsageParser.Property(json.RootElement, "data"), true, date);
-            if (snapshot.FiveHour is null && snapshot.Weekly is null) return;
-            // The claude-dashboard cache has no `limits` array; keep the model-scoped weekly lines from the last API response.
-            bool hasLimits = UsageParser.Property(UsageParser.Property(json.RootElement, "data"), "limits").ValueKind == JsonValueKind.Array;
-            Data = snapshot with { PlanLabel = snapshot.PlanLabel ?? Data?.PlanLabel, Scoped = hasLimits ? snapshot.Scoped : Data?.Scoped };
-            Failed = false;
-            Status = "자동 갱신";
-            Changed?.Invoke();
-        }
-        catch (IOException) { }
-        catch (JsonException) { }
-        catch (ArgumentOutOfRangeException) { }
-        catch (UnauthorizedAccessException) { }
-    }
-
     public async Task TickAsync(bool force = false)
     {
+        if (Away && !force) return;
         if (AccountRefresh is { } refreshAccounts && !lifetime.IsCancellationRequested) await refreshAccounts();
         if (!Enabled || Connecting || fetching || lifetime.IsCancellationRequested) return;
-        if (DateTimeOffset.UtcNow < rateLimitedUntil)
-        {
-            if (force && Claude && !desktopConnection && identity is not null)
-            {
-                try
-                {
-                    using var auth = ReadJson(Path.Combine(claudeHome, ".credentials.json"));
-                    var token = UsageParser.Property(UsageParser.Property(auth.RootElement, "claudeAiOauth"), "accessToken");
-                    if (token.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(token.GetString())) SetIdentity(token.GetString()!);
-                    else Data = null;
-                }
-                catch (FileNotFoundException) { Data = null; }
-                catch (DirectoryNotFoundException) { Data = null; }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-            }
-            Status = $"조회 제한 · {rateLimitedUntil.ToLocalTime():HH:mm:ss} 재시도";
-            return;
-        }
-        ReadClaudeCache();
         var now = DateTimeOffset.UtcNow;
-        // Multiple transcript writes are combined; usage endpoints are never called for every token.
+        // Multiple transcript writes are combined; the CLI is never asked for every line.
+        if (Kind == ServiceKind.Codex && !force)
+        {
+            await ReadCodexLogAsync();
+            if (!Enabled || Connecting || fetching || lifetime.IsCancellationRequested) return;
+        }
         bool active = HasActivity;
-        if (!force && !RequestDue(Claude && desktopConnection, active, now, nextRequest, lastRequest)) return;
+        if (active && Environment.TickCount64 - toldAt < 60_000) // that answer's numbers are here already
+        {
+            Interlocked.Exchange(ref activity, 0);
+            active = false;
+        }
+        bool login = Volatile.Read(ref signedIn) != 0 && now - lastRequest >= TimeSpan.FromSeconds(15);
+        if (!force && !login && !RequestDue(healthy, active, TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref lastActivity)), now, nextRequest, lastRequest)) return;
         Interlocked.Exchange(ref activity, 0);
+        Interlocked.Exchange(ref signedIn, 0);
+        if (missing.Count > 0) WatchMissing();
         fetching = true;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fetchFinished = finished;
@@ -692,96 +525,50 @@ internal sealed class UsageSource : IDisposable
         cancellation = requestLifetime.Token;
         lastRequest = now;
         nextRequest = now.AddSeconds(15);
+        bool looked = look;
+        look = false;
         try
         {
+            DateTimeOffset? next = null;
             if (Gemini)
             {
-                var result = await GeminiApi.ReadAsync(SendAsync, cancellation, current =>
-                {
-                    if (identity is not null && identity != current) { Data = null; Detail = null; }
-                    identity = current;
-                });
+                var (data, then) = await GeminiUsage(force || looked, cancellation);
                 cancellation.ThrowIfCancellationRequested();
-                identity = result.Identity;
-                Data = result.Data;
-                Detail = result.Detail;
-                Failed = false;
-                Status = "자동 갱신 · CLI · 실험적";
-                return;
+                (Data, next) = (data, then);
             }
-            if (Claude)
-            {
-                await ReadClaudeAsync();
-                return;
-            }
-            var path = Path.Combine(codexHome, "auth.json");
-            using var auth = ReadJson(path);
-            var tokens = UsageParser.Property(auth.RootElement, "tokens");
-            var tokenNode = UsageParser.Property(tokens, "access_token");
-            string? token = tokenNode.ValueKind == JsonValueKind.String ? tokenNode.GetString() : null;
-            if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("로그인 필요");
-            var accountNode = UsageParser.Property(tokens, "account_id");
-            string? account = accountNode.ValueKind == JsonValueKind.String ? accountNode.GetString() : null;
-            string currentIdentity = account ?? "";
-            if (identity is not null && identity != currentIdentity) Data = null;
-            identity = currentIdentity;
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                "https://chatgpt.com/backend-api/wham/usage");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Headers.UserAgent.ParseAdd("codex-cli");
-            if (!string.IsNullOrWhiteSpace(account)) request.Headers.Add("ChatGPT-Account-Id", account);
-            using var response = await http.SendAsync(request, cancellation);
-            if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                var retry = response.Headers.RetryAfter;
-                var delay = retry?.Delta ?? (retry?.Date is { } retryDate ? retryDate - DateTimeOffset.UtcNow : TimeSpan.FromMinutes(2));
-                nextRequest = DateTimeOffset.UtcNow.AddSeconds(Math.Clamp(delay.TotalSeconds, 60, 3600));
-                rateLimitedUntil = nextRequest;
-                throw new InvalidOperationException("조회 제한 · 자동 재시도");
-            }
-            if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
-            {
-                nextRequest = now.AddMinutes(1);
-                throw new InvalidOperationException("로그인 확인 필요");
-            }
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"조회 실패 ({(int)response.StatusCode})");
-            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
-            var snapshot = UsageParser.Parse(json.RootElement, Claude, DateTimeOffset.UtcNow);
-            cancellation.ThrowIfCancellationRequested();
-            if (snapshot.FiveHour is null && snapshot.Weekly is null)
-            {
-                // A successful answer without known windows means the earlier plan and quota are no longer current.
-                Data = null;
-                throw new InvalidOperationException("한도 정보 없음");
-            }
-            Data = snapshot;
-            Failed = false;
+            else await (Claude ? ReadClaudeAsync() : Antigravity ? ReadAntigravityAsync() : ReadCodexAsync());
+            Failed = NeedsCli = CliOutdated = false;
             Status = "자동 갱신";
+            healthy = true;
+            failures = 0;
+            Interlocked.Exchange(ref signedIn, 0); // the CLI may have renewed its own login just now
+            nextRequest = next ?? DateTimeOffset.UtcNow + Rest(UserIdle.Gone);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
-            InvalidOperationException or HttpRequestException or OperationCanceledException)
+            InvalidOperationException or OperationCanceledException)
         {
             if (cancellation.IsCancellationRequested) return;
             Failed = true;
-            if (error is LoginException or GeminiAuthenticationException or ClaudeDesktopAuth.RenewalPendingException)
+            healthy = false;
+            NeedsCli = error is UsageCliException { Setup: true };
+            CliOutdated = error is UsageCliException { Old: true };
+            bool needsLogin = error is UsageCliException { Login: true };
+            if (needsLogin)
             {
                 Data = null;
                 Detail = null;
-                claudeCache = null;
             }
             Status = error switch
             {
-                FileNotFoundException => "로그인 필요",
-                DirectoryNotFoundException => "설치·로그인 확인",
-                UnauthorizedAccessException => "로그인 파일 접근 실패",
                 InvalidOperationException => error.Message,
                 JsonException => "데이터 확인 필요",
                 _ => "연결 실패 · 자동 재시도"
             };
-            if (error is not LoginException and not ClaudeDesktopAuth.RenewalPendingException && nextRequest < now.AddSeconds(60))
-                nextRequest = now.AddSeconds(60);
+            // Counted from the end (a hung CLI took 30 s); again and again: up to 10 minutes apart.
+            int wait = needsLogin ? 60 : Math.Min(600, 60 << Math.Min(failures++, 4));
+            var retry = DateTimeOffset.UtcNow + ((error as UsageCliException)?.Retry ?? TimeSpan.FromSeconds(wait));
+            if (nextRequest < retry) nextRequest = retry;
         }
         finally
         {

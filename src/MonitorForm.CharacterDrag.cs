@@ -125,7 +125,7 @@ internal sealed partial class MonitorForm
         }
         try { if (liveAnimation) settings.Save(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { MessageBox.Show(this, "캐릭터 위치를 저장하지 못했습니다."); }
+        { MessageBox.Show(this, Lang.T("캐릭터 위치를 저장하지 못했습니다.", "Could not save the character position.")); }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)

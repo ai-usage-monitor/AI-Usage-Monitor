@@ -17,7 +17,7 @@ internal static class UpdateNoticeViewChecks
 
         using var codex = new UsageSource(false);
         using var claude = new UsageSource(true);
-        MonitorSettings Settings() => new() { CodexEnabled = false, ClaudeEnabled = false, GeminiEnabled = false };
+        MonitorSettings Settings() => new() { CodexEnabled = false, ClaudeEnabled = false, AntigravityEnabled = false };
         using (var monitor = new MonitorForm(codex, claude, live: false, settings: Settings(), notice: notice, noticeDirectory: noticeDirectory) { Opacity = 0 })
         {
             monitor.Show();
@@ -58,7 +58,7 @@ internal static class UpdateNoticeViewChecks
             var content = controls.OfType<RichTextBox>().SingleOrDefault(text => text.Text.Replace("\r\n", "\n").Contains(notes));
             check(content is { ReadOnly: true, DetectUrls: false }, "정보 버튼 클릭 후 읽기 전용 공지 원문 표시 및 자동 링크 비활성화");
             check(controls.Any(control => control.Text.Contains(version.ToString(3))), "정보 창에 업데이트 버전 표시");
-            check(controls.OfType<Label>().Any(label => label.Text == "아이콘 클릭하면 회전 및 연결 새로고침"),
+            check(controls.OfType<Label>().Any(label => label.Text.StartsWith("아이콘 클릭하면 연결 새로고침\n구름 Claude")),
                 "공지 표시 중에도 상단 한 줄 안내 유지");
             check(!controls.OfType<LinkLabel>().Any(link => link.Text.Contains("설치 안내")), "공지에 설치 안내 링크를 다시 추가하지 않음");
             check(!monitor.HasUnreadUpdate && monitor.BlinkingNoticeButton == -1,

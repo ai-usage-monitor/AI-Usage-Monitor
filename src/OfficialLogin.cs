@@ -7,10 +7,12 @@ namespace UsageMonitor;
 
 internal sealed class OfficialLogin : IDisposable
 {
-    internal sealed class LoginCommand(string fileName, IReadOnlyList<string> arguments)
+    /// <param name="window">The sign-in may ask for a code, so it gets a console window of its own.</param>
+    internal sealed class LoginCommand(string fileName, IReadOnlyList<string> arguments, bool window = false)
     {
         public string FileName { get; } = fileName;
         public IReadOnlyList<string> Arguments { get; } = arguments;
+        public bool Window { get; } = window;
     }
 
     private readonly object gate = new();
@@ -19,10 +21,10 @@ internal sealed class OfficialLogin : IDisposable
     private bool disposed;
 
     public static bool IsAvailable(bool claude) => FindCommand(claude) is not null;
-    public static bool IsAvailable(ServiceKind kind) => kind == ServiceKind.Gemini ? FindGeminiCommand() is not null : IsAvailable(kind == ServiceKind.Claude);
+    public static bool IsAvailable(ServiceKind kind) => kind == ServiceKind.Gemini ? GeminiWeb.Shared.LoginCommands().Count > 0 : kind == ServiceKind.Antigravity ? FindAntigravityCommand() is not null : IsAvailable(kind == ServiceKind.Claude);
 
-    public static Uri InstallationUrl(ServiceKind kind) => kind == ServiceKind.Gemini
-        ? new Uri("https://geminicli.com/docs/get-started/installation/") : InstallationUrl(kind == ServiceKind.Claude);
+    public static Uri InstallationUrl(ServiceKind kind) => kind == ServiceKind.Antigravity
+        ? new Uri("https://antigravity.google/docs/cli/getting-started") : InstallationUrl(kind == ServiceKind.Claude);
 
     public static Uri InstallationUrl(bool claude) => new(claude
         ? "https://code.claude.com/docs/en/setup"
@@ -35,7 +37,8 @@ internal sealed class OfficialLogin : IDisposable
             return desktop;
         return FindCommand(claude, (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
     }
 
     internal static LoginCommand? FindDesktopClaudeCommand(string local)
@@ -66,38 +69,24 @@ internal sealed class OfficialLogin : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
     }
 
-    private static LoginCommand? FindGeminiCommand()
+    internal static LoginCommand? FindAntigravityCommand() => FindAntigravityCommand(
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    /// <summary>Google's own Windows installer puts it in <c>%LOCALAPPDATA%\agy\bin</c>, not always on the path.</summary>
+    internal static LoginCommand? FindAntigravityCommand(IEnumerable<string> pathDirectories, string local)
     {
-        var paths = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Select(CanonicalDirectory).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var node = paths.Select(path => Path.Combine(path, "node.exe")).FirstOrDefault(File.Exists);
-        if (node is null) return null;
-        var npmPaths = paths.Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm"));
-        foreach (var path in npmPaths)
-        {
-            string[] roots = {
-                Path.Combine(path, "node_modules", "@google", "gemini-cli", "node_modules", "@google", "gemini-cli-core"),
-                Path.Combine(path, "node_modules", "@google", "gemini-cli-core")
-            };
-            foreach (var root in roots)
-            foreach (var oauth in new[] { Path.Combine(root, "dist", "code_assist", "oauth2.js"), Path.Combine(root, "dist", "src", "code_assist", "oauth2.js") })
-            {
-                if (!File.Exists(oauth)) continue;
-                // Use the installed official authentication module only; never start a model/chat session.
-                const string script = "try { const { getOauthClient } = await import(process.argv[1]); await getOauthClient('oauth-personal', { getProxy: () => undefined, isBrowserLaunchSuppressed: () => false, isInteractive: () => true, getAcpMode: () => true }); process.stdin.destroy(); process.exitCode = 0; } catch { process.stdin.destroy(); process.exitCode = 1; }";
-                return new(node, new[] { "--input-type=module", "--eval", script, new Uri(oauth).AbsoluteUri });
-            }
-        }
-        return null;
+        string? file = pathDirectories.Select(CanonicalDirectory).OfType<string>().Append(Path.Combine(local, "agy", "bin"))
+            .Select(directory => Path.Combine(directory, "agy.exe")).FirstOrDefault(File.Exists);
+        return file is null ? null : new(file, ["login"], window: true);
     }
 
     // Uses only known native/script entry points; never executes a .cmd/.ps1 shim.
-    internal static LoginCommand? FindCommand(bool claude, IEnumerable<string> pathDirectories, string home, string roaming)
+    internal static LoginCommand? FindCommand(bool claude, IEnumerable<string> pathDirectories, string home, string roaming, string? local = null)
     {
         string[] paths = pathDirectories.Select(CanonicalDirectory).OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         string name = claude ? "claude" : "codex";
-        string[] login = claude ? ["auth", "login"] : ["-c", "cli_auth_credentials_store=\"file\"", "login"];
+        string[] login = claude ? ["auth", "login"] : ["login"];
         foreach (string directory in paths)
         {
             string candidate = Path.Combine(directory, name + ".exe");
@@ -106,6 +95,12 @@ internal sealed class OfficialLogin : IDisposable
         if (claude)
         {
             string candidate = Path.Combine(home, ".local", "bin", "claude.exe");
+            if (File.Exists(candidate)) return new(candidate, login);
+        }
+        else if (local is not null)
+        {
+            // OpenAI's own Windows installer.
+            string candidate = Path.Combine(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe");
             if (File.Exists(candidate)) return new(candidate, login);
         }
         string[] npmDirectories = paths.Append(Path.Combine(roaming, "npm"))
@@ -136,15 +131,25 @@ internal sealed class OfficialLogin : IDisposable
             }
         }
         string? node = paths.Select(directory => Path.Combine(directory, "node.exe")).FirstOrDefault(File.Exists);
-        if (node is null) return null;
-        foreach (string npm in npmDirectories)
+        foreach (string npm in node is null ? [] : npmDirectories)
         {
             string script = claude
                 ? Path.Combine(npm, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
                 : Path.Combine(npm, "node_modules", "@openai", "codex", "bin", "codex.js");
-            if (File.Exists(script)) return new(node, new[] { script }.Concat(login).ToArray());
+            if (File.Exists(script)) return new(node!, new[] { script }.Concat(login).ToArray());
         }
-        return null;
+        return !claude && local is not null && CodexInApp(Path.Combine(local, "OpenAI", "Codex", "bin")) is { } inside ? new(inside, login) : null;
+    }
+
+    /// <summary>The Codex desktop app keeps its program in a folder named after the build (<c>bin\&lt;build&gt;\codex.exe</c>): the newest one.</summary>
+    private static string? CodexInApp(string root)
+    {
+        try
+        {
+            return !Directory.Exists(root) ? null : new DirectoryInfo(root).EnumerateDirectories().Select(build => new FileInfo(Path.Combine(build.FullName, "codex.exe")))
+                .Where(file => file.Exists).OrderByDescending(file => file.LastWriteTimeUtc).FirstOrDefault()?.FullName;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
     }
 
     private static string? CanonicalDirectory(string path)
@@ -177,25 +182,46 @@ internal sealed class OfficialLogin : IDisposable
     {
         cancellation.ThrowIfCancellationRequested();
         var command = FindCommand(claude) ?? throw new InvalidOperationException(
-            (claude ? "Claude Code" : "Codex CLI") + "가 설치되어 있지 않습니다. 공식 설치 안내: " + InstallationUrl(claude));
+            (claude ? "Claude Code" : "Codex CLI") + Lang.T("가 설치되어 있지 않습니다. 공식 설치 안내: ", " is not installed. Official install guide: ") + InstallationUrl(claude));
         return RunCommandAsync(command, onLoginUrl, cancellation);
     }
 
     public Task<bool> RunAsync(ServiceKind kind, Action<Uri>? onLoginUrl, CancellationToken cancellation)
     {
-        if (kind != ServiceKind.Gemini) return RunAsync(kind == ServiceKind.Claude, onLoginUrl, cancellation);
+        if (kind == ServiceKind.Gemini) return RunGeminiAsync(cancellation);
+        if (kind != ServiceKind.Antigravity) return RunAsync(kind == ServiceKind.Claude, onLoginUrl, cancellation);
         cancellation.ThrowIfCancellationRequested();
-        var command = FindGeminiCommand() ?? throw new InvalidOperationException("Gemini CLI의 Node.js 로그인 모듈을 찾지 못했습니다. 공식 설치 안내를 확인해 주세요.");
+        var command = FindAntigravityCommand() ?? throw new InvalidOperationException(Lang.T("Antigravity CLI가 설치되어 있지 않습니다. 공식 설치 안내: ", "Antigravity CLI is not installed. Official install guide: ") + InstallationUrl(kind));
         return RunCommandAsync(command, onLoginUrl, cancellation);
     }
 
-    internal async Task<bool> RunCommandAsync(LoginCommand command, Action<Uri>? onLoginUrl, CancellationToken cancellation)
+    /// <summary>A browser window of its own; done when the user closes it. The next browser is tried when one does not start.</summary>
+    private async Task<bool> RunGeminiAsync(CancellationToken cancellation)
+    {
+        var commands = GeminiWeb.Shared.LoginCommands();
+        for (int index = 0; index < commands.Count; index++)
+        {
+            bool prepared = false;
+            try
+            {
+                commands[index].Prepare();
+                prepared = true;
+                await RunCommandAsync(commands[index].Command, null, cancellation, minutes: 10).ConfigureAwait(false);
+                return true;
+            }
+            catch (InvalidOperationException error) when (prepared && error.InnerException is Win32Exception && index + 1 < commands.Count) { }
+        }
+        return false;
+    }
+
+    internal async Task<bool> RunCommandAsync(LoginCommand command, Action<Uri>? onLoginUrl, CancellationToken cancellation, int minutes = 5)
     {
         cancellation.ThrowIfCancellationRequested();
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        operation.CancelAfter(TimeSpan.FromMinutes(5));
-        using var process = new Process { StartInfo = CreateStartInfo(command,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) };
+        operation.CancelAfter(TimeSpan.FromMinutes(minutes));
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        using var process = new Process { StartInfo = command.Window
+            ? new ProcessStartInfo(command.FileName, command.Arguments) { WorkingDirectory = home, UseShellExecute = true } : CreateStartInfo(command, home) };
         bool started = false;
         Task stdout = Task.CompletedTask, stderr = Task.CompletedTask;
         try
@@ -203,12 +229,12 @@ internal sealed class OfficialLogin : IDisposable
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                if (runningCancellation is not null) throw new InvalidOperationException("이미 공식 로그인을 진행 중입니다.");
+                if (runningCancellation is not null) throw new InvalidOperationException(Lang.T("이미 공식 로그인을 진행 중입니다.", "An official sign-in is already running."));
                 cancellation.ThrowIfCancellationRequested();
                 runningCancellation = operation;
                 running = process;
                 started = process.Start();
-                if (!started) throw new InvalidOperationException("공식 로그인 프로그램을 시작할 수 없습니다.");
+                if (!started) throw new InvalidOperationException(Lang.T("공식 로그인 프로그램을 시작할 수 없습니다.", "Cannot start the official sign-in program."));
             }
             using var registration = operation.Token.Register(() => StopOwnedProcess(process));
             // Leave stdin open and untouched until the login process exits.
@@ -223,8 +249,11 @@ internal sealed class OfficialLogin : IDisposable
                     catch { /* Callback failures must not expose CLI output or interrupt pipe draining. */ }
                 }
             }
-            stdout = DrainAsync(process.StandardOutput, Observe, operation.Token);
-            stderr = DrainAsync(process.StandardError, Observe, operation.Token);
+            if (!command.Window)
+            {
+                stdout = DrainAsync(process.StandardOutput, Observe, operation.Token);
+                stderr = DrainAsync(process.StandardError, Observe, operation.Token);
+            }
             await process.WaitForExitAsync(operation.Token).ConfigureAwait(false);
             await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
             operation.Token.ThrowIfCancellationRequested();
@@ -235,11 +264,11 @@ internal sealed class OfficialLogin : IDisposable
             StopOwnedProcess(process);
             await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
             if (cancellation.IsCancellationRequested || IsDisposed()) throw new OperationCanceledException(operation.Token);
-            throw new InvalidOperationException("공식 로그인 제한 시간 5분이 지났습니다. 다시 연결하세요.");
+            throw new InvalidOperationException(Lang.T($"공식 로그인 제한 시간 {minutes}분이 지났습니다. 다시 연결하세요.", $"The {minutes}-minute sign-in time limit passed. Connect again."));
         }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException("공식 로그인 프로그램을 실행할 수 없습니다. 설치 상태를 확인하세요.");
+            throw new InvalidOperationException(Lang.T("공식 로그인 프로그램을 실행할 수 없습니다. 설치 상태를 확인하세요.", "Cannot run the official sign-in program. Check the installation."), error);
         }
         finally
         {

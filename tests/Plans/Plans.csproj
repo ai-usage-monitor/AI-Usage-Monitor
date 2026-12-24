@@ -4,13 +4,13 @@
     <TargetFramework>net9.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AssemblyName>PlanChecks</AssemblyName>
+    <UseWindowsForms>true</UseWindowsForms>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/Usage.cs" Link="Usage.cs" />
-    <Compile Include="../../src/GeminiApi.cs" Link="GeminiApi.cs" />
-    <Compile Include="../../src/DistributionClaudeAuth.cs" Link="DistributionClaudeAuth.cs" />
-    <Compile Include="../../src/ClaudeAuthRenewal.cs" Link="ClaudeAuthRenewal.cs" />
-    <Compile Include="../../src/OfficialLogin.cs" Link="OfficialLogin.cs" />
+    <ProjectReference Include="../../src/UsageMonitor.csproj" />
   </ItemGroup>
 </Project>

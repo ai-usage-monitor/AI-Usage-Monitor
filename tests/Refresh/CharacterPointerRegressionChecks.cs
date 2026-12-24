@@ -139,7 +139,7 @@ internal static class CharacterPointerRegressionChecks
             "큰 몸의 발이 창 밖이어도 mouseup 커서가 창 안이면 항상 내부 궤도에 붙음");
         using (var large = new OrangeWalker(size: 200))
         {
-            var box = new Rectangle(100, 100, 1030, 50);
+            var box = new Rectangle(new Point(100, 100), form.DesignSize);
             check(CharacterAttachment.Find(large, form.DesignSize, box, 1, new PointF(615, 125)) is { Mode: CharacterDisplay.Inside },
                 "몸 크기와 테두리 거리와 무관하게 커서가 창 안이면 내부 nearest track 선택");
             check(CharacterAttachment.Find(large, form.DesignSize, box, 1, new PointF(80, 80)) is { Mode: CharacterDisplay.Outside } &&

@@ -9,14 +9,16 @@ internal static class ResponsivenessChecks
         int phase = 0, readerThread = 0;
         int uiThread = Environment.CurrentManagedThreadId;
         bool notificationsOnUI = true;
-        using var client = new HttpClient(new DelayedHandler(() => Volatile.Write(ref phase, 2)));
-        using var claude = new UsageSource(true, client, desktopReader: () =>
+        var cli = new SyntheticCli();
+        cli.Usage = async (_, cancellation) =>
         {
             Volatile.Write(ref phase, 1);
-            readerThread = Environment.CurrentManagedThreadId;
-            Thread.Sleep(650); // Stand in for a slow encrypted profile / SQLite read.
-            return new ClaudeDesktopCredential { Bearer = "synthetic-desktop" };
-        }, desktopOnly: true);
+            await Task.Run(() => { readerThread = Environment.CurrentManagedThreadId; Thread.Sleep(650); }, cancellation); // Stand in for starting a program.
+            Volatile.Write(ref phase, 2);
+            await Task.Delay(650, cancellation);
+            return SyntheticCli.Usage29;
+        };
+        using var claude = new UsageSource(true, cli, Path.Combine(Path.GetTempPath(), "usage-no-such-folder"));
         claude.Changed += () => notificationsOnUI &= Environment.CurrentManagedThreadId == uiThread;
         using var codex = new UsageSource(false);
         using var monitor = new MonitorForm(codex, claude, false, new MonitorSettings { CodexEnabled = false });
@@ -51,25 +53,15 @@ internal static class ResponsivenessChecks
         };
         Application.Run(monitor);
         Console.WriteLine($"UI auth ticks={authTicks}, network ticks={networkTicks}, longest gap={longestGap}ms");
-        check(!claude.Refreshing && !claude.Failed && claude.Data is not null, "지연된 인증·서버 응답 이후 새로고침 정상 완료");
-        check(readerThread != uiThread, "로컬 인증은 UI 스레드와 분리해서 읽음");
+        check(!claude.Refreshing && !claude.Failed && claude.Data is not null, "지연된 CLI 응답 이후 새로고침 정상 완료");
+        check(readerThread != uiThread, "CLI 실행은 UI 스레드와 분리");
         check(notificationsOnUI, "조회 결과와 상태 알림은 UI 스레드에서 반영");
-        check(authTicks >= 6 && authFrames.Count >= 2, "아이콘 새로고침의 느린 로컬 인증 읽기 중에도 실제 캐릭터 타이머 계속 실행");
-        check(networkTicks >= 6 && networkFrames.Count >= 2, "서버 응답 대기 중에도 실제 캐릭터 타이머 계속 실행");
-        check(longestGap < 350, "인증과 응답을 기다리는 동안 UI 메시지 처리가 멈추지 않음");
+        check(authTicks >= 6 && authFrames.Count >= 2, "아이콘 새로고침의 느린 CLI 시작 중에도 실제 캐릭터 타이머 계속 실행");
+        check(networkTicks >= 6 && networkFrames.Count >= 2, "CLI 응답 대기 중에도 실제 캐릭터 타이머 계속 실행");
+        check(longestGap < 350, "CLI를 기다리는 동안 UI 메시지 처리가 멈추지 않음");
         monitor.Close();
     }
 
     private static T Field<T>(MonitorForm monitor, string name) =>
         (T)typeof(MonitorForm).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(monitor)!;
-
-    private sealed class DelayedHandler(Action started) : HttpMessageHandler
-    {
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
-        {
-            started();
-            await Task.Delay(650, cancellation);
-            return Program.UsageHandler.Ok();
-        }
-    }
 }

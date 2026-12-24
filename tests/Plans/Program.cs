@@ -10,120 +10,28 @@ void Check(bool value, string name)
 Snapshot Codex(string json)
 {
     using var document = JsonDocument.Parse(json);
-    return UsageParser.Parse(document.RootElement, false, DateTimeOffset.UtcNow);
+    return UsageParser.Codex(document.RootElement, DateTimeOffset.UtcNow);
 }
 string? Claude(string json)
 {
     using var document = JsonDocument.Parse(json);
     return UsageParser.ClaudePlan(document.RootElement);
 }
-string? Gemini(string json)
-{
-    using var document = JsonDocument.Parse(json);
-    return GeminiApi.ParsePlan(document.RootElement);
-}
-Check(Codex("""{"plan_type":"plus"}""").PlanLabel == "Plus", "Codex Plus uses explicit response plan");
-Check(Codex("""{"plan_type":"pro"}""") is { PlanLabel: "Pro", CodexPro: true }, "Codex Pro preserves existing behavior");
-Check(Codex("""{"plan_type":"prolite"}""").PlanLabel == "Pro Lite", "Codex Pro Lite remains distinct");
-Check(Codex("""{"plan_type":"future"}""").PlanLabel is null, "Unknown Codex plan stays unknown");
+Check(Codex("""{"rateLimits":{"planType":"plus"}}""").PlanLabel == "Plus", "Codex Plus uses explicit response plan");
+Check(Codex("""{"rateLimits":{"planType":"pro"}}""") is { PlanLabel: "Pro", CodexPro: true }, "Codex Pro preserves existing behavior");
+Check(Codex("""{"rateLimits":{"planType":"prolite"}}""").PlanLabel == "Pro Lite", "Codex Pro Lite remains distinct");
+Check(Codex("""{"rateLimits":{"planType":"future"}}""").PlanLabel is null, "Unknown Codex plan stays unknown");
 Check(Codex("{}").PlanLabel is null, "Missing Codex plan stays unknown");
-Check(Codex("""{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":2592000,"reset_at":1799812281},"secondary_window":null}}""")
+Check(Codex("""{"rateLimits":{"planType":"free","primary":{"usedPercent":0,"windowDurationMins":43200,"resetsAt":1799812281},"secondary":null}}""")
     is { FiveHour: null, Weekly.Remaining: 100, SecondaryLabel: "월간", PlanLabel: "Free", CodexPro: false },
     "Codex Free 30-day window is shown as monthly quota");
-Check(Codex("""{"rate_limit":{"primary_window":{"used_percent":31,"limit_window_seconds":604800},"secondary_window":{"used_percent":1,"limit_window_seconds":18000}}}""")
+Check(Codex("""{"rateLimits":{"primary":{"usedPercent":31,"windowDurationMins":10080},"secondary":{"usedPercent":1,"windowDurationMins":300}}}""")
     is { FiveHour.Remaining: 99, Weekly.Remaining: 69, PrimaryLabel: null, SecondaryLabel: null },
     "Codex 5-hour and weekly windows keep default labels");
-Check(Claude("""{"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}""") == "Max 20x", "Claude explicit Max tier");
+Check(Claude("""{"subscriptionType":"max","planTier":"max_20x"}""") == "Max 20x", "Claude explicit Max tier");
 Check(Claude("""{"subscriptionType":"max"}""") == "Max", "Claude Max without multiplier does not guess");
 Check(Claude("""{"subscriptionType":"pro"}""") == "Pro", "Claude Pro metadata");
-Check(Claude("""{"rateLimitTier":"default_claude_max_20x"}""") is null, "Claude multiplier cannot imply subscription");
+Check(Claude("""{"planTier":"max_20x"}""") is null, "Claude multiplier cannot imply subscription");
 Check(Claude("""{"subscriptionType":"future"}""") is null, "Unknown Claude subscription stays unknown");
-using (var desktop = JsonDocument.Parse("""{"subscription_type":"pro","five_hour":{"utilization":20}}"""))
-    Check(UsageParser.Parse(desktop.RootElement, true, DateTimeOffset.UtcNow).PlanLabel == "Pro", "Desktop explicit usage subscription type");
-using (var desktop = JsonDocument.Parse("""{"plan_type":"max"}"""))
-    Check(UsageParser.ClaudeResponsePlan(desktop.RootElement) == "Max", "Desktop explicit response plan type");
-using (var desktop = JsonDocument.Parse("""{"plan_type":"future"}"""))
-    Check(UsageParser.ClaudeResponsePlan(desktop.RootElement) is null, "Desktop unknown plan stays unknown");
-Check(Gemini("""{"currentTier":{"id":"free-tier","name":"Free"},"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"}}""") == "Google AI Pro", "Gemini paid tier precedes current tier");
-Check(Gemini("""{"currentTier":{"id":"free-tier"}}""") == "Free", "Gemini explicit free tier");
-Check(Gemini("""{"allowedTiers":[{"name":"Google AI Ultra"}]}""") is null, "Eligible tiers do not imply subscription");
-Check(Gemini("""{"currentTier":{"name":"bad\nlabel"}}""") is null, "Gemini multiline name rejected");
-Check(Gemini("{}") is null, "Missing Gemini metadata stays unknown");
-string directory = Path.Combine(Path.GetTempPath(), "AIUsageMonitor-plans-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(directory);
-try
-{
-    File.WriteAllText(Path.Combine(directory, ".credentials.json"),
-        """{"claudeAiOauth":{"accessToken":"synthetic-token","subscriptionType":"max","rateLimitTier":"default_claude_max_5x"}}""");
-    using var client = new HttpClient(new SyntheticUsageHandler());
-    using var source = new UsageSource(true, client, directory, () => null);
-    await source.TickAsync(true);
-    Check(source.Data?.PlanLabel == "Max 5x" && !source.Failed, "Claude Code metadata reaches fetched snapshot");
-    using var desktopClient = new HttpClient(new SyntheticDesktopHandler());
-    using var desktopSource = new UsageSource(true, desktopClient, directory,
-        () => new ClaudeDesktopCredential { SessionKey = "synthetic-session" }, desktopOnly: true);
-    await desktopSource.TickAsync(true);
-    Check(desktopSource.Data?.PlanLabel == "Team" && !desktopSource.Failed, "Desktop selected organization explicit plan reaches snapshot");
-}
-finally
-{
-    // Only the randomly named synthetic fixture directory created above is removed.
-    Directory.Delete(directory, true);
-}
-string codexDirectory = Path.Combine(Path.GetTempPath(), "AIUsageMonitor-codex-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(codexDirectory);
-string? originalCodexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
-try
-{
-    File.WriteAllText(Path.Combine(codexDirectory, "auth.json"),
-        """{"tokens":{"access_token":"synthetic-token","account_id":"synthetic-account"}}""");
-    Environment.SetEnvironmentVariable("CODEX_HOME", codexDirectory);
-    var codexHandler = new SequenceHandler(
-        """{"plan_type":"prolite","rate_limit":{"primary_window":{"used_percent":4,"limit_window_seconds":604800},"secondary_window":null}}""",
-        """{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":86400},"secondary_window":null}}""");
-    using var codexClient = new HttpClient(codexHandler);
-    using var codexSource = new UsageSource(false, codexClient);
-    await codexSource.TickAsync(true);
-    Check(codexSource.Data is { PlanLabel: "Pro Lite", Weekly.Remaining: 96 }, "Codex synthetic paid snapshot is read");
-    await codexSource.TickAsync(true);
-    Check(codexSource.Failed && codexSource.Data is null && codexSource.Status == "한도 정보 없음",
-        "Codex response without known windows clears the previous plan snapshot");
-}
-finally
-{
-    Environment.SetEnvironmentVariable("CODEX_HOME", originalCodexHome);
-    // Only the randomly named synthetic fixture directory created above is removed.
-    Directory.Delete(codexDirectory, true);
-}
 Console.WriteLine($"RESULT failed={failed}");
 return failed == 0 ? 0 : 1;
-
-sealed class SyntheticUsageHandler : HttpMessageHandler
-{
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
-        {
-            Content = new StringContent("""{"five_hour":{"utilization":20}}""")
-        });
-}
-
-sealed class SequenceHandler(params string[] bodies) : HttpMessageHandler
-{
-    private int index;
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
-        {
-            Content = new StringContent(bodies[Math.Min(index++, bodies.Length - 1)])
-        });
-}
-
-sealed class SyntheticDesktopHandler : HttpMessageHandler
-{
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
-        {
-            Content = new StringContent(request.RequestUri?.AbsolutePath == "/api/organizations"
-                ? """[{"uuid":"b7ee2e9a-2e56-4859-90f2-758a86b47701","plan_type":"team"}]"""
-                : """{"five_hour":{"utilization":20}}""")
-        });
-}

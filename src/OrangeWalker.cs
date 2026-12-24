@@ -9,17 +9,19 @@ internal readonly record struct OrangePose(PointF Center, float Angle, Rectangle
 internal sealed record CharacterChoice(string Name, string Resource, bool Flip = false, int Columns = 1, int Rows = 1, int FrameDelay = 100, bool RemoveBackground = false)
 {
     internal RectangleF Face { get; init; } = new(.29f, .17f, .57f, .40f);
+    internal string EnglishName { get; init; } = Name;
+    internal string Shown => Lang.T(Name, EnglishName);
 }
 
 internal sealed class OrangeWalker : IDisposable
 {
     internal static readonly CharacterChoice[] Characters =
     {
-        new("통통한 아기 펭귄 · 뒤뚱걷기", "ChubbyBabyPenguin.gif", RemoveBackground: true),
-        new("오리 · 걷기", "DuckWalkSheet.png", true, 4, 2) { Face = new(.47f, .05f, .49f, .40f) },
-        new("아기 펭귄 · 원본", "BabyPenguin.gif", RemoveBackground: true) { Face = new(.35f, .35f, .43f, .30f) },
-        new("오징어 모자 펭귄 · 원본", "SquidHatPenguin.gif", RemoveBackground: true) { Face = new(.52f, .29f, .32f, .36f) },
-        new("두 고양이 · 걷기", "WalkingCats.gif") { Face = new(.78f, .34f, .20f, .30f) }
+        new("통통한 아기 펭귄 · 뒤뚱걷기", "ChubbyBabyPenguin.gif", RemoveBackground: true) { EnglishName = "Chubby baby penguin · waddle" },
+        new("오리 · 걷기", "DuckWalkSheet.png", true, 4, 2) { EnglishName = "Duck · walk", Face = new(.47f, .05f, .49f, .40f) },
+        new("아기 펭귄 · 원본", "BabyPenguin.gif", RemoveBackground: true) { EnglishName = "Baby penguin · original", Face = new(.35f, .35f, .43f, .30f) },
+        new("오징어 모자 펭귄 · 원본", "SquidHatPenguin.gif", RemoveBackground: true) { EnglishName = "Squid-hat penguin · original", Face = new(.52f, .29f, .32f, .36f) },
+        new("두 고양이 · 걷기", "WalkingCats.gif") { EnglishName = "Two cats · walk", Face = new(.78f, .34f, .20f, .30f) }
     };
     private readonly Bitmap[] frames;
     private readonly int[] frameEnds;

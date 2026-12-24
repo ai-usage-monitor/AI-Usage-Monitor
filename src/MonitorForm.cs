@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
 using DisplayLimits = UsageMonitor.DesktopBounds;
@@ -7,8 +8,10 @@ namespace UsageMonitor;
 
 internal sealed partial class MonitorForm : Form
 {
-    private const int ServiceWidth = 500;
-    private const int RowHeight = 50;
+    private const int ServiceWidth = 290;
+    /// <summary>Room above a service, for its moving mark: the edge or the line above is not touched.</summary>
+    internal const int TopRoom = 4;
+    internal const int RowHeight = 50 + TopRoom;
     private const int ExpandedToolsWidth = 94;
     private const int MenuWidth = 30;
     private static readonly Color Background = Color.FromArgb(32, 38, 46);
@@ -16,9 +19,6 @@ internal sealed partial class MonitorForm : Form
     private static readonly Color TimeColor = Color.FromArgb(207, 217, 228);
     private static readonly Color Muted = Color.FromArgb(149, 161, 174);
     private readonly Icon applicationIcon = LoadApplicationIcon();
-    private readonly Bitmap gptLogo = LoadLogo("GptLogo.png");
-    private readonly Bitmap claudeLogo = LoadLogo("ClaudeLogo.png");
-    private readonly Bitmap geminiLogo = LoadLogo("GeminiLogo.png");
     private readonly UsageSource[] sources;
     private readonly MonitorSettings settings;
     private ConnectionForm? connections;
@@ -51,16 +51,21 @@ internal sealed partial class MonitorForm : Form
     private bool interactiveMove;
     private readonly bool liveAnimation;
     private double orangeDistance, orangeTime;
-    private readonly (double Period, double Offset)[] iconMotion = Enumerable.Range(0, 8)
-        .Select(i => (3.4 + Random.Shared.NextDouble() * .6, i * .75 + Random.Shared.NextDouble() * .35)).ToArray();
+    private readonly ServiceMarks.Clock[] markClocks;
+    private readonly (int Frame, int Refresh)[] shownMarks; // what the last invalidation asked to draw
+    private readonly Dictionary<ServiceKind, Bitmap> markSheets = new(); // opened when first drawn
+    private readonly ImageAttributes fade = new();
+    private readonly ColorMatrix fadeMatrix = new();
+    private readonly PointF[] corners = new PointF[3];
     private double EffectTime => orangeTime;
     private readonly Font planFont = new("Segoe UI", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly Font accountFont = new("맑은 고딕", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly ToolTip tooltip = new() { AutoPopDelay = 20000, InitialDelay = 300, ReshowDelay = 100 };
     // 픽셀 글꼴과 단일 배율로 모든 요소를 함께 확대·축소합니다.
-    private readonly Font labelFont = new("맑은 고딕", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font labelFont = new("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font percentFont = new("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly Font valueFont = new("맑은 고딕", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font timeFont = new("맑은 고딕", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+    private readonly Font timeFont = new("Segoe UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
     private readonly Font brandFont = new("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly Dictionary<(string Name, int Color), (Bitmap Image, float Width)[]> brandGlyphs = new();
     private float brandRasterScale;
@@ -71,18 +76,15 @@ internal sealed partial class MonitorForm : Form
     private Size displayedDesign;
     private int hoverPart = -1;
     private int EnabledCount => sources is null ? 2 : sources.Count(source => source.Enabled);
-    private bool compactCodex;
-    private int PanelWidth(UsageSource s) => s.Kind == ServiceKind.Codex && compactCodex ? ServiceWidth - 210 : ServiceWidth;
     private int ServiceAreaWidth => sources is null ? ServiceWidth * 2 : EnabledCount == 0 ? 260 :
-        vertical ? ActiveSources.Max(PanelWidth) : ActiveSources.Sum(PanelWidth);
+        vertical ? ServiceWidth : EnabledCount * ServiceWidth;
     private IEnumerable<(UsageSource Source, Rectangle Bounds)> Panels()
     {
         int x = 0, y = 0;
         foreach (var s in ActiveSources)
         {
-            int width = PanelWidth(s);
-            yield return (s, new Rectangle(x, y, width, RowHeight));
-            if (vertical) y += RowHeight; else x += width;
+            yield return (s, new Rectangle(x, y + TopRoom, ServiceWidth, RowHeight - TopRoom));
+            if (vertical) y += RowHeight; else x += ServiceWidth;
         }
     }
     private int ToolsWidth => MenuWidth + (toolsExpanded ? ExpandedToolsWidth : 0);
@@ -116,22 +118,23 @@ internal sealed partial class MonitorForm : Form
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] internal static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
-    public MonitorForm(UsageSource codex, UsageSource claude, bool live = true, MonitorSettings? settings = null, UsageSource? gemini = null,
-        UpdateNotice? notice = null, string? noticeDirectory = null, IReadOnlyList<UsageSource>? additionalClaude = null)
+    public MonitorForm(UsageSource codex, UsageSource claude, bool live = true, MonitorSettings? settings = null, UsageSource? antigravity = null,
+        UpdateNotice? notice = null, string? noticeDirectory = null, IReadOnlyList<UsageSource>? additionalClaude = null, UsageSource? gemini = null)
     {
-        // Additional Claude accounts sit right after the first one: Codex, Claude accounts, then Gemini.
+        // Additional Claude accounts sit right after the first one: Codex, Claude accounts, Antigravity, then Gemini.
         sources = new[] { codex, claude }.Concat(additionalClaude ?? Array.Empty<UsageSource>())
-            .Concat(gemini is null ? Array.Empty<UsageSource>() : new[] { gemini }).ToArray();
+            .Concat(new[] { antigravity, gemini }.OfType<UsageSource>()).ToArray();
         refreshStarts = Enumerable.Repeat(-1L, sources.Length).ToArray();
         refreshObserved = new bool[sources.Length];
+        markClocks = new ServiceMarks.Clock[sources.Length];
+        shownMarks = Enumerable.Repeat((ServiceMarks.Rest, -1), sources.Length).ToArray();
         this.settings = settings ?? (live ? MonitorSettings.Load() : new MonitorSettings());
         if (!Enum.IsDefined(this.settings.CharacterDisplay)) this.settings.CharacterDisplay = CharacterDisplay.Inside;
         this.noticeDirectory = noticeDirectory;
         updateNotice = notice ?? (live ? UpdateNoticeStore.LoadForCurrentVersion(AppUpdater.CurrentVersion, noticeDirectory) : null);
         foreach (var source in sources) source.SetEnabled(this.settings.IsEnabled(source));
         liveAnimation = live;
-        UpdateCodexWidth();
-        Text = "AI 사용량 모니터";
+        SetTitles();
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
@@ -146,7 +149,6 @@ internal sealed partial class MonitorForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         Icon = applicationIcon;
-        AccessibleName = "AI 서비스 사용량 모니터";
         foreach (var source in sources) source.Changed += RefreshDisplay;
         for (int i = 0; i < OrangeWalker.Characters.Length; i++)
         {
@@ -154,7 +156,7 @@ internal sealed partial class MonitorForm : Form
             using var preview = new OrangeWalker(OrangeWalker.Characters[i]);
             var icon = preview.Thumbnail();
             characterIcons.Add(icon);
-            var item = new ToolStripMenuItem(OrangeWalker.Characters[i].Name, icon) { Checked = i == selectedCharacter };
+            var item = new ToolStripMenuItem(OrangeWalker.Characters[i].Shown, icon) { Checked = i == selectedCharacter };
             item.Click += (_, _) => SelectCharacter(selection);
             characterMenu.Items.Add(item);
         }
@@ -198,16 +200,14 @@ internal sealed partial class MonitorForm : Form
                 var box = ButtonBounds(Office3dButton);
                 Invalidate(Rectangle.Ceiling(new RectangleF(box.X * sx, box.Y * sy, box.Width * sx, box.Height * sy)));
             }
-            if (this.settings.VisualEffects || sources.Any(source => RefreshSpinActive(source)))
+            AnimateMarks();
+            if (this.settings.VisualEffects)
             {
                 foreach (var panel in Panels())
                 {
                     var box = panel.Bounds;
-                    Invalidate(Rectangle.Ceiling(new RectangleF((box.X + 18) * sx, (box.Y + 3) * sy, 36 * sx, 29 * sy)));
-                    if (this.settings.VisualEffects)
-                        Invalidate(Rectangle.Ceiling(new RectangleF((box.X + 3) * sx, (box.Y + 26) * sy, 66 * sx, 22 * sy)));
-                    if (this.settings.VisualEffects && panel.Source.Data is not null)
-                        Invalidate(Rectangle.Ceiling(new RectangleF((box.X + 79) * sx, (box.Y + 30) * sy, (box.Width - 88) * sx, 12 * sy)));
+                    if (panel.Source.Data is not null)
+                        Invalidate(Rectangle.Ceiling(new RectangleF((box.X + 103) * sx, (box.Y + 3 - TopRoom / 2) * sy, 94 * sx, 44 * sy)));
                 }
             }
         };
@@ -215,16 +215,45 @@ internal sealed partial class MonitorForm : Form
         {
             if (Environment.TickCount64 >= nextUpdateCheck) ScheduleUpdateCheck();
             if (!interactiveMove) Invalidate();
+            bool gone = UserIdle.Gone;
+            if (wasGone && !gone) foreach (var source in sources) source.Look(); // back at the computer
+            wasGone = gone;
             await Task.WhenAll(sources.Select(source => source.TickAsync()));
         };
         if (live) Shown += async (_, _) =>
         {
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
             timer.Start();
             orangeClock.Start();
             orangeTimer.Start();
             ScheduleUpdateCheck();
             await Task.WhenAll(sources.Select(source => source.TickAsync(true)));
         };
+    }
+
+    private bool wasGone;
+
+    private void OnSessionSwitch(object? sender, Microsoft.Win32.SessionSwitchEventArgs e)
+    {
+        bool? away = e.Reason switch
+        {
+            Microsoft.Win32.SessionSwitchReason.SessionLock or Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect or Microsoft.Win32.SessionSwitchReason.RemoteDisconnect => true,
+            Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect or Microsoft.Win32.SessionSwitchReason.RemoteConnect => false,
+            _ => null
+        };
+        if (away is { } value && IsHandleCreated && !IsDisposed) BeginInvoke(() => SetAway(value));
+    }
+
+    internal void SetAway(bool away)
+    {
+        foreach (var source in sources) source.SetAway(away);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        SetAway(false);
+        foreach (var source in sources) source.Look();
     }
 
     private void RefreshDisplay()
@@ -236,17 +265,9 @@ internal sealed partial class MonitorForm : Form
             if (source.Refreshing && !refreshObserved[index]) refreshStarts[index] = Environment.TickCount64;
             refreshObserved[index] = source.Refreshing;
         }
-        UpdateCodexWidth();
         RefreshLayout();
         Invalidate();
         hoverPart = -1;
-    }
-
-    private void UpdateCodexWidth()
-    {
-        var codex = sources[0];
-        if (codex.Data is { } d && !codex.Failed)
-            compactCodex = (d.CodexPro || d.SecondaryLabel == "월간") && d.FiveHour is null && d.Weekly is not null;
     }
 
     internal void ToggleLayout()
@@ -296,7 +317,8 @@ internal sealed partial class MonitorForm : Form
         selectedCharacter = index;
         orangeDistance = fraction * orange.Perimeter(DesignSize);
         for (int i = 0; i < OrangeWalker.Characters.Length; i++) ((ToolStripMenuItem)characterMenu.Items[i]).Checked = i == index;
-        if (trayIcon is not null) trayIcon.Text = "AI 사용량 · " + OrangeWalker.Characters[index].Name;
+        trayNamesCharacter = true;
+        if (trayIcon is not null) trayIcon.Text = TrayText;
         UpdateOutsideCharacter();
         BeginCharacterVisit();
         Invalidate();
@@ -304,10 +326,10 @@ internal sealed partial class MonitorForm : Form
 
     private ToolStripMenuItem CreateCharacterDisplayMenu()
     {
-        var menu = new ToolStripMenuItem("캐릭터 표시 위치");
-        foreach (var (mode, name) in new[] { (CharacterDisplay.None, "끔"), (CharacterDisplay.Inside, "내부만"),
-            (CharacterDisplay.Outside, "외부만"),
-            (CharacterDisplay.FreeRoam, "자유 이동"), (CharacterDisplay.FollowMouse, "마우스 따라가기") })
+        var menu = new ToolStripMenuItem(Lang.T("캐릭터 표시 위치", "Character position"));
+        foreach (var (mode, name) in new[] { (CharacterDisplay.None, Lang.T("끔", "Off")), (CharacterDisplay.Inside, Lang.T("내부만", "Inside only")),
+            (CharacterDisplay.Outside, Lang.T("외부만", "Outside only")),
+            (CharacterDisplay.FreeRoam, Lang.T("자유 이동", "Roam freely")), (CharacterDisplay.FollowMouse, Lang.T("마우스 따라가기", "Follow mouse")) })
         {
             var item = new ToolStripMenuItem(name) { Tag = mode };
             item.Click += (_, _) => SetCharacterDisplay(mode);
@@ -336,7 +358,7 @@ internal sealed partial class MonitorForm : Form
         Invalidate();
         try { if (liveAnimation) settings.Save(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { MessageBox.Show(this, "캐릭터 표시 설정을 저장하지 못했습니다."); }
+        { MessageBox.Show(this, Lang.T("캐릭터 표시 설정을 저장하지 못했습니다.", "Could not save the character setting.")); }
     }
 
     private void UpdateOutsideCharacter(Point? screenPointer = null)
@@ -455,20 +477,28 @@ internal sealed partial class MonitorForm : Form
     internal void CreateTray()
     {
         if (trayIcon is not null) return;
-        trayMenu = new ContextMenuStrip();
-        trayMenu.Items.Add("창 표시 / 숨기기", null, (_, _) => { if (Visible) HideToTray(); else RestoreFromTray(); });
-        var pin = new ToolStripMenuItem("최상단 고정");
+        trayMenu = BuildTrayMenu();
+        trayIcon = new NotifyIcon { Icon = applicationIcon, Text = TrayText, ContextMenuStrip = trayMenu, Visible = true };
+        trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+    }
+
+    /// <summary>The tray menu in the current language; made again when the language changes.</summary>
+    internal ContextMenuStrip BuildTrayMenu()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add(Lang.T("창 표시 / 숨기기", "Show / hide window"), null, (_, _) => { if (Visible) HideToTray(); else RestoreFromTray(); });
+        var pin = new ToolStripMenuItem(Lang.T("최상단 고정", "Keep on top"));
         pin.Click += (_, _) => { TogglePin(); pin.Checked = TopMost; };
-        trayMenu.Items.Add(pin);
-        var characters = new ToolStripMenuItem("캐릭터 선택");
+        menu.Items.Add(pin);
+        var characters = new ToolStripMenuItem(Lang.T("캐릭터 선택", "Choose character"));
         for (int i = 0; i < OrangeWalker.Characters.Length; i++)
         {
             int selection = i;
-            characters.DropDownItems.Add(OrangeWalker.Characters[i].Name, null, (_, _) => SelectCharacter(selection));
+            characters.DropDownItems.Add(OrangeWalker.Characters[i].Shown, null, (_, _) => SelectCharacter(selection));
         }
-        trayMenu.Items.Add(characters);
-        trayMenu.Items.Add(CreateCharacterDisplayMenu());
-        var effects = new ToolStripMenuItem("아이콘·바 애니메이션") { Checked = settings.VisualEffects };
+        menu.Items.Add(characters);
+        menu.Items.Add(CreateCharacterDisplayMenu());
+        var effects = new ToolStripMenuItem(Lang.T("아이콘·바 애니메이션", "Icon and bar animation")) { Checked = settings.VisualEffects };
         effects.Click += (_, _) =>
         {
             settings.VisualEffects = !settings.VisualEffects;
@@ -476,27 +506,33 @@ internal sealed partial class MonitorForm : Form
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 settings.VisualEffects = !settings.VisualEffects;
-                MessageBox.Show(this, "애니메이션 설정을 저장하지 못했습니다.");
+                MessageBox.Show(this, Lang.T("애니메이션 설정을 저장하지 못했습니다.", "Could not save the animation setting."));
             }
             effects.Checked = settings.VisualEffects;
             Invalidate();
         };
-        trayMenu.Items.Add(effects);
+        menu.Items.Add(effects);
         var serviceItems = new List<(UsageSource Source, ToolStripMenuItem Item)>();
         foreach (var source in sources)
         {
             var item = new ToolStripMenuItem(ServiceMenuText(source)) { Checked = source.Enabled };
             item.Click += (_, _) => SetServiceEnabled(source, !source.Enabled);
-            trayMenu.Items.Add(item);
+            menu.Items.Add(item);
             serviceItems.Add((source, item));
         }
-        trayMenu.Items.Add("정보…", null, (_, _) => ShowConnections());
-        trayMenu.Items.Add("최신 버전 업데이트…", null, async (_, _) => await UpdateAppAsync());
-        trayMenu.Items.Add(new ToolStripSeparator());
-        trayMenu.Items.Add("종료", null, (_, _) => Close());
-        trayMenu.Opening += (_, _) =>
+        // Both names in both languages, so it is found by someone who reads only one of them.
+        var language = new ToolStripMenuItem("언어 / Language");
+        foreach (var (english, name) in new[] { (false, "한국어"), (true, "English") })
+            language.DropDownItems.Add(new ToolStripMenuItem(name, null, (_, _) => ChooseLanguage(english)) { Checked = Lang.English == english });
+        menu.Items.Add(language);
+        menu.Items.Add(Lang.T("정보…", "Info…"), null, (_, _) => ShowConnections());
+        menu.Items.Add(Lang.T("최신 버전 업데이트…", "Update to latest version…"), null, async (_, _) => await UpdateAppAsync());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Lang.T("종료", "Quit"), null, (_, _) => Close());
+        menu.Opening += (_, _) =>
         {
             pin.Checked = TopMost;
+            language.Enabled = connections is not { IsDisposed: false, SigningIn: true }; // the window is made again: not during a sign-in
             foreach (var service in serviceItems)
             {
                 service.Item.Checked = service.Source.Enabled;
@@ -505,12 +541,68 @@ internal sealed partial class MonitorForm : Form
             for (int i = 0; i < characters.DropDownItems.Count; i++) ((ToolStripMenuItem)characters.DropDownItems[i]).Checked = selectedCharacter == i;
         };
         trayServiceItems = serviceItems;
-        trayIcon = new NotifyIcon { Icon = applicationIcon, Text = "AI 사용량 모니터", ContextMenuStrip = trayMenu, Visible = true };
-        trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        return menu;
+    }
+
+    private bool trayNamesCharacter, downloadingUpdate;
+    private string TrayText => downloadingUpdate ? Lang.T("AI 사용량 모니터 · 업데이트 다운로드 중", "AI Usage Monitor · downloading update")
+        : trayNamesCharacter ? Lang.T("AI 사용량 · ", "AI usage · ") + OrangeWalker.Characters[selectedCharacter].Shown
+        : Lang.T("AI 사용량 모니터", "AI Usage Monitor");
+
+    private void SetTitles()
+    {
+        Text = Lang.T("AI 사용량 모니터", "AI Usage Monitor");
+        AccessibleName = Lang.T("AI 서비스 사용량 모니터", "AI service usage monitor");
+    }
+
+    /// <summary>Deferred: the click comes from a menu or a window that is about to be made again.</summary>
+    private void ChooseLanguage(bool english)
+    {
+        if (IsHandleCreated) BeginInvoke(() => SetLanguage(english));
+        else SetLanguage(english);
+    }
+
+    internal void SetLanguage(bool english)
+    {
+        if (Lang.Follow is { } file) Lang.Save(english, file); // if it cannot be saved, this run still changes
+        if (Lang.English == english) return;
+        Lang.English = english;
+        ApplyLanguage();
+    }
+
+    /// <summary>Everything that keeps a text is written again; drawn words follow at the next paint.</summary>
+    private void ApplyLanguage()
+    {
+        if (IsDisposed || Disposing) return;
+        SetTitles();
+        for (int i = 0; i < OrangeWalker.Characters.Length; i++) characterMenu.Items[i].Text = OrangeWalker.Characters[i].Shown;
+        var display = characterMenu.Items[^1];
+        characterMenu.Items.Remove(display);
+        display.Dispose();
+        characterMenu.Items.Add(CreateCharacterDisplayMenu());
+        if (trayIcon is not null)
+        {
+            var previous = trayMenu;
+            trayMenu = BuildTrayMenu();
+            trayIcon.ContextMenuStrip = trayMenu;
+            trayIcon.Text = TrayText;
+            previous?.Dispose();
+        }
+        hoverPart = -1;
+        tooltip.SetToolTip(this, "");
+        if (outsideCharacter is not null) outsideCharacter.Text = OutsideCharacterForm.Title;
+        office3dIntro?.Retranslate();
+        if (connections is { IsDisposed: false, SigningIn: false } shown)
+        {
+            var position = shown.Location;
+            shown.Close();
+            OpenConnections(position);
+        }
+        Invalidate();
     }
 
     private List<(UsageSource Source, ToolStripMenuItem Item)>? trayServiceItems;
-    private static string ServiceMenuText(UsageSource source) => source.DisplayName + (source.Gemini ? " 활성화 · 실험적" : " 활성화");
+    private static string ServiceMenuText(UsageSource source) => Lang.T(source.DisplayName + " 활성화", "Enable " + Lang.Show(source.DisplayName));
     /// <summary>Tray service toggle texts in menu order, refreshed the same way as when the menu opens.</summary>
     internal string[] TrayServiceTexts => trayServiceItems?.Select(service => ServiceMenuText(service.Source)).ToArray() ?? Array.Empty<string>();
     internal void ClickTrayService(int index) => trayServiceItems![index].Item.PerformClick();
@@ -530,7 +622,7 @@ internal sealed partial class MonitorForm : Form
     {
         if (updatingApp || (automatic && Office3dInstalling)) return; // 3D 설치 중에 앱이 꺼지지 않게 다음 확인으로 미룬다.
         updatingApp = true;
-        if (connections is { IsDisposed: false }) connections.SetUpdateStatus("확인 중…");
+        SetUpdateStatus(() => Lang.T("확인 중…", "Checking…"));
         try
         {
             var token = updateLifetime.Token;
@@ -554,27 +646,38 @@ internal sealed partial class MonitorForm : Form
             Form owner = connections is { IsDisposed: false, Visible: true } ? connections : this;
             if (release is null)
             {
-                if (!automatic) MessageBox.Show(owner, $"현재 버전 {AppUpdater.CurrentVersion}입니다. 설치할 새 릴리스가 없습니다.", "업데이트");
+                if (!automatic) MessageBox.Show(owner, Lang.T($"현재 버전 {AppUpdater.CurrentVersion}입니다. 설치할 새 릴리스가 없습니다.",
+                    $"You have version {AppUpdater.CurrentVersion}. There is no newer release."), Lang.T("업데이트", "Update"));
                 return;
             }
-            if (!automatic && MessageBox.Show(owner, $"{release.Version} 버전을 설치하고 모니터를 다시 시작할까요?",
-                "업데이트", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-            if (connections is { IsDisposed: false }) connections.SetUpdateStatus("다운로드 중…");
-            if (trayIcon is not null) trayIcon.Text = "AI 사용량 모니터 · 업데이트 다운로드 중";
+            if (!automatic && MessageBox.Show(owner, Lang.T($"{release.Version} 버전을 설치하고 모니터를 다시 시작할까요?", $"Install version {release.Version} and restart the monitor?"),
+                Lang.T("업데이트", "Update"), MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            SetUpdateStatus(() => Lang.T("다운로드 중…", "Downloading…"));
+            downloadingUpdate = true;
+            if (trayIcon is not null) trayIcon.Text = TrayText;
             await AppUpdater.InstallAsync(release, token);
             UpdateNoticeStore.Save(release, noticeDirectory);
             Application.Exit();
         }
         catch (Exception ex)
         {
-            if (!automatic && !IsDisposed && !Disposing) MessageBox.Show(this, ex.Message, "업데이트 실패", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!automatic && !IsDisposed && !Disposing) MessageBox.Show(this, ex.Message, Lang.T("업데이트 실패", "Update failed"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
             updatingApp = false;
-            if (connections is { IsDisposed: false }) connections.SetUpdateStatus(null);
-            if (!IsDisposed && trayIcon is not null) trayIcon.Text = "AI 사용량 모니터";
+            SetUpdateStatus(() => null);
+            downloadingUpdate = trayNamesCharacter = false;
+            if (!IsDisposed && trayIcon is not null) trayIcon.Text = TrayText;
         }
+    }
+
+    // Kept, so that an information window made again shows the same step in its language.
+    private Func<string?> updateStatus = () => null;
+    private void SetUpdateStatus(Func<string?> status)
+    {
+        updateStatus = status;
+        if (connections is { IsDisposed: false }) connections.SetUpdateStatus(status());
     }
 
     internal void SetServiceEnabled(UsageSource source, bool enabled)
@@ -590,7 +693,8 @@ internal sealed partial class MonitorForm : Form
         {
             if (accountKey is null) settings.SetEnabled(source.Kind, previous);
             else settings.SetClaudeAccountEnabled(accountKey, previousAccount);
-            MessageBox.Show(this, "활성화 설정을 저장하지 못했습니다. 저장 폴더 권한을 확인해 주세요.", "설정 저장 실패", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Lang.T("활성화 설정을 저장하지 못했습니다. 저장 폴더 권한을 확인해 주세요.", "Could not save the setting. Check the folder permissions."),
+                Lang.T("설정 저장 실패", "Save failed"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         source.SetEnabled(enabled);
@@ -601,18 +705,26 @@ internal sealed partial class MonitorForm : Form
     {
         foreach (var source in sources.Where(source => source.Enabled)) _ = source.RefreshAsync();
         if (connections is { IsDisposed: false }) connections.Activate();
-        else
-        {
-            connections = new ConnectionForm(sources, SetServiceEnabled) { TopMost = TopMost };
-            connections.SetReleaseNotice(updateNotice);
-            connections.UpdateRequested += async (_, _) => await UpdateAppAsync();
-            connections.Show(this);
-        }
+        else OpenConnections();
         if (acknowledgeUpdate && HasUnreadUpdate && UpdateNoticeStore.Acknowledge(AppUpdater.CurrentVersion, noticeDirectory))
         {
             updateNotice = updateNotice! with { IsRead = true };
             Invalidate();
         }
+    }
+
+    private void OpenConnections(Point? position = null)
+    {
+        connections = new ConnectionForm(sources, SetServiceEnabled, ChooseLanguage) { TopMost = TopMost };
+        connections.SetReleaseNotice(updateNotice);
+        connections.SetUpdateStatus(updateStatus());
+        connections.UpdateRequested += async (_, _) => await UpdateAppAsync();
+        if (position is { } place)
+        {
+            connections.StartPosition = FormStartPosition.Manual;
+            connections.Location = place;
+        }
+        connections.Show(this);
     }
 
     internal void HideToTray()
@@ -629,6 +741,12 @@ internal sealed partial class MonitorForm : Form
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Show(); Activate(); BringToFront();
         if (!liveAnimation) return;
+        if (Lang.Follow is { } file) // the 3D office may have changed the language meanwhile
+        {
+            bool before = Lang.English;
+            Lang.Load(file);
+            if (Lang.English != before) ApplyLanguage();
+        }
         orangeClock.Start(); orangeTimer.Start();
         await Task.WhenAll(sources.Select(source => source.TickAsync(true)));
     }
@@ -648,6 +766,13 @@ internal sealed partial class MonitorForm : Form
         if (!liveAnimation || orangeTimer is null || !Visible || interactiveMove) return;
         if (WindowState == FormWindowState.Minimized) HideToTray();
         else { orangeClock.Start(); orangeTimer.Start(); }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Set before the window exists, the value alone does not reach Windows: the pin looked on while the window was not on top.
+        if (TopMost) { TopMost = false; TopMost = true; }
     }
 
     internal void TogglePin()
@@ -760,9 +885,9 @@ internal sealed partial class MonitorForm : Form
         using var divider = new Pen(Color.FromArgb(80, 93, 107));
         foreach (var (source, bounds) in Panels())
         {
-            if (bounds.X != 0 || bounds.Y != 0)
+            if (bounds.X != 0 || bounds.Y != TopRoom)
             {
-                if (vertical) g.DrawLine(divider, 10, bounds.Y, ServiceAreaWidth - 8, bounds.Y);
+                if (vertical) g.DrawLine(divider, 10, bounds.Y - TopRoom, ServiceAreaWidth - 8, bounds.Y - TopRoom);
                 else g.DrawLine(divider, bounds.X, 8, bounds.X, RowHeight - 8);
             }
             DrawService(g, source, bounds.X, bounds.Y,
@@ -787,7 +912,7 @@ internal sealed partial class MonitorForm : Form
             DrawButton(g, 7, "", connections is { IsDisposed: false });
         }
         RefreshOffice3dPath();
-        DrawButton(g, Office3dButton, Office3dAvailable ? "" : "3D", false);
+        DrawButton(g, Office3dButton, "3D", false);
         DrawButton(g, 8, "", toolsExpanded);
         var menu = ButtonBounds(8);
         float menuMiddle = menu.Y + menu.Height / 2;
@@ -807,10 +932,10 @@ internal sealed partial class MonitorForm : Form
     internal RectangleF ButtonBounds(int button)
     {
         // 메뉴 칸(30px)을 위·아래로 나눠 위는 3D 사무실(9), 아래는 목록 펼치기(8). 창 크기는 그대로다.
-        if (button == Office3dButton) return new RectangleF(DesignSize.Width - MenuWidth + 4, 5, 22, 18);
-        if (button == 8) return new RectangleF(DesignSize.Width - MenuWidth + 4, 27, 22, 18);
+        if (button == Office3dButton) return new RectangleF(DesignSize.Width - MenuWidth + 4, 5 + TopRoom / 2, 22, 18);
+        if (button == 8) return new RectangleF(DesignSize.Width - MenuWidth + 4, 27 + TopRoom / 2, 22, 18);
         int toolsX = DesignSize.Width - ToolsWidth;
-        return new RectangleF(toolsX + 5 + (button >= 6 ? 3 : button % 3) * 22, button < 3 || button == 6 ? 5 : 27, 18, 18);
+        return new RectangleF(toolsX + 5 + (button >= 6 ? 3 : button % 3) * 22, (button < 3 || button == 6 ? 5 : 27) + TopRoom / 2, 18, 18);
     }
 
     private void DrawButton(Graphics g, int button, string label, bool active)
@@ -822,16 +947,6 @@ internal sealed partial class MonitorForm : Form
         g.FillRectangle(background, area);
         g.DrawRectangle(outline, area.X, area.Y, area.Width, area.Height);
         Color ink = notice ? NoticeInk : active ? Color.FromArgb(160, 224, 194) : LabelColor;
-        if (button == Office3dButton && Office3dAvailable)
-        {
-            // ⤢: 글꼴에 없을 수 있어 선으로 그린다.
-            float cx = area.X + area.Width / 2, cy = area.Y + area.Height / 2;
-            using var arrow = new Pen(ink, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-            g.DrawLine(arrow, cx - 4.5f, cy + 4.5f, cx + 4.5f, cy - 4.5f);
-            g.DrawLines(arrow, new PointF[] { new(cx + .5f, cy - 4.5f), new(cx + 4.5f, cy - 4.5f), new(cx + 4.5f, cy - .5f) });
-            g.DrawLines(arrow, new PointF[] { new(cx - .5f, cy + 4.5f), new(cx - 4.5f, cy + 4.5f), new(cx - 4.5f, cy + .5f) });
-            return;
-        }
         if (button is not (0 or 6 or 7))
         {
             if (label.Length > 0) DrawText(g, label, buttonFont, ink, area, true);
@@ -871,21 +986,68 @@ internal sealed partial class MonitorForm : Form
         return (Icon)icon.Clone();
     }
 
-    private static Bitmap LoadLogo(string resource)
-    {
-        using var stream = typeof(MonitorForm).Assembly.GetManifestResourceStream(resource)!;
-        using var image = Image.FromStream(stream);
-        return new Bitmap(image, 64, 64);
-    }
-
     private bool RefreshSpinActive(UsageSource source) => source.Refreshing ||
         SourceIndex(source) is var index && index >= 0 && refreshStarts[index] >= 0 && Environment.TickCount64 - refreshStarts[index] < 800;
 
+    internal static RectangleF MarkBounds(Rectangle panel) => new(panel.X + 21, panel.Y + 1, 30, 30);
+    private static RectangleF NameBounds(Rectangle panel) => new(panel.X + 1, panel.Y + 24, 72, 24);
+
+    // The marks move all the time while animation is on, also when nothing is asked of the service.
+    private int MarkFrame(UsageSource source)
+    {
+        ref var clock = ref markClocks[SourceIndex(source)];
+        return settings.VisualEffects ? clock.Advance(EffectTime, source.Kind) : clock.Stop();
+    }
+
+    // While asking, the mark slowly fades and returns, a new step every 40 ms.
+    private int RefreshStep(UsageSource source) => RefreshSpinActive(source) ?
+        (int)(Math.Max(0, Environment.TickCount64 - refreshStarts[SourceIndex(source)]) / (1000 / ServiceMarks.Fps)) : -1;
+
+    /// <summary>Asks to draw again only the marks and names that look different now; how many panels those are.</summary>
+    internal int AnimateMarks()
+    {
+        float sx = ClientSize.Width / (float)DesignSize.Width, sy = ClientSize.Height / (float)DesignSize.Height;
+        Rectangle Scaled(RectangleF box) => Rectangle.FromLTRB((int)(box.Left * sx), (int)(box.Top * sy),
+            (int)Math.Ceiling(box.Right * sx), (int)Math.Ceiling(box.Bottom * sy));
+        int changed = 0;
+        foreach (var (source, bounds) in Panels())
+        {
+            var now = (MarkFrame(source), RefreshStep(source));
+            if (now == shownMarks[SourceIndex(source)]) continue;
+            shownMarks[SourceIndex(source)] = now;
+            Invalidate(Scaled(MarkBounds(bounds)));
+            Invalidate(Scaled(NameBounds(bounds)));
+            changed++;
+        }
+        return changed;
+    }
+
+    // Null for a solid picture: GDI+ draws much slower through attributes.
+    private ImageAttributes? Fade(float opacity)
+    {
+        if (opacity >= 1) return null;
+        fadeMatrix.Matrix33 = opacity;
+        fade.SetColorMatrix(fadeMatrix);
+        return fade;
+    }
+
+    private void DrawMark(Graphics g, UsageSource source, int x, int y, int frame)
+    {
+        if (!markSheets.TryGetValue(source.Kind, out var sheet)) markSheets.Add(source.Kind, sheet = ServiceMarks.Sheet(source.Kind));
+        int step = RefreshStep(source);
+        var solid = Fade(step < 0 ? 1 : .7f + .3f * MathF.Cos(step * MathF.Tau / (1.6f * ServiceMarks.Fps)));
+        var saved = g.Save();
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.DrawImage(sheet, Rectangle.Round(MarkBounds(new Rectangle(x, y, 0, 0))), frame % ServiceMarks.Columns * ServiceMarks.Cell,
+            frame / ServiceMarks.Columns * ServiceMarks.Cell, ServiceMarks.Cell, ServiceMarks.Cell, GraphicsUnit.Pixel, solid);
+        g.Restore(saved);
+    }
+
     internal static RectangleF ServiceIconBounds(Rectangle panel) => new(panel.X + 18, panel.Y + 3, 36, 27);
 
-    private void DrawBrand(Graphics g, string name, Color color, RectangleF area, double phase, bool hasPlan)
+    private void DrawBrand(Graphics g, ServiceKind kind, string name, Color color, RectangleF area, int frame)
     {
-        if (!settings.VisualEffects) { DrawText(g, name, brandFont, color, area, true); return; }
         using var transform = g.Transform;
         var elements = transform.Elements;
         float scale = Math.Max(MathF.Sqrt(elements[0] * elements[0] + elements[1] * elements[1]),
@@ -916,23 +1078,28 @@ internal sealed partial class MonitorForm : Form
                 }).ToArray();
             brandGlyphs.Add(key, glyphs);
         }
-        float x = area.X + (area.Width - glyphs.Sum(glyph => glyph.Width)) / 2;
-        float y = area.Y + (area.Height - brandFont.GetHeight(g)) / 2;
-        var saved = g.Save();
-        // Rasterize once, then interpolate coverage between pixels instead of snapping DrawString to its grid.
-        g.InterpolationMode = InterpolationMode.Bilinear;
-        g.PixelOffsetMode = PixelOffsetMode.Half;
-        // Keep the interpolated lower edge above the plan's first ink row.
-        if (hasPlan) g.SetClip(new RectangleF(area.X, area.Y - 3, area.Width, 15), CombineMode.Intersect);
+        float unit = brandFont.Size / ServiceMarks.Em, gap = ServiceMarks.Gap(kind) * unit;
+        float x = area.X + (area.Width - glyphs.Sum(glyph => glyph.Width) - gap * (glyphs.Length - 1)) / 2;
+        float ascent = brandFont.Size * brandFont.FontFamily.GetCellAscent(brandFont.Style) / brandFont.FontFamily.GetEmHeight(brandFont.Style);
+        float baseline = area.Y + (area.Height - brandFont.GetHeight(g)) / 2 + ascent;
         for (int index = 0; index < glyphs.Length; index++)
         {
-            float offset = (hasPlan ? 1.3f : 2f) * (float)-Math.Sin(phase * Math.PI * 2 / 1.8 - index * .65);
-            var image = glyphs[index].Image;
-            g.DrawImage(image, new RectangleF(x - padding, y + offset - padding, image.Width / rasterScale, image.Height / rasterScale),
-                new RectangleF(0, 0, image.Width, image.Height), GraphicsUnit.Pixel);
-            x += glyphs[index].Width;
+            var (image, width) = glyphs[index];
+            var pose = ServiceMarks.Letter(kind, index, frame);
+            var saved = g.Save();
+            // Rasterize once, then interpolate coverage between pixels instead of snapping DrawString to its grid.
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.TranslateTransform(x + width / 2, baseline);
+            using (var shape = new Matrix(pose.A, pose.B, pose.C, pose.D, pose.X * unit, pose.Y * unit)) g.MultiplyTransform(shape);
+            float weight = pose.Weight * unit; // the added stroke of a puffed letter, as a little more width and height
+            if (weight > 0) g.ScaleTransform(1 + weight / width, 1 + weight / brandFont.Size);
+            float left = -width / 2 - padding, top = -ascent - padding;
+            corners[0] = new(left, top); corners[1] = new(left + image.Width / rasterScale, top); corners[2] = new(left, top + image.Height / rasterScale);
+            g.DrawImage(image, corners, new RectangleF(0, 0, image.Width, image.Height), GraphicsUnit.Pixel, Fade(pose.Opacity));
+            g.Restore(saved);
+            x += width + gap;
         }
-        g.Restore(saved);
     }
 
     private void ClearBrandGlyphs()
@@ -944,33 +1111,12 @@ internal sealed partial class MonitorForm : Form
 
     private void DrawService(Graphics g, UsageSource source, int x, int y, Color accent, string name)
     {
-        var saved = g.Save();
-        g.InterpolationMode = InterpolationMode.Bilinear;
-        var motion = iconMotion[Math.Max(0, SourceIndex(source)) % iconMotion.Length];
-        double cycle = (EffectTime + motion.Offset) / motion.Period;
-        double t = Math.Min(1, (cycle - Math.Floor(cycle)) / .82);
-        g.TranslateTransform(x + 36, y + 17);
-        if (RefreshSpinActive(source))
-        {
-            double elapsed = Math.Max(0, Environment.TickCount64 - refreshStarts[SourceIndex(source)]);
-            // Clockwise full turns have no scale change during a requested refresh.
-            g.RotateTransform((float)(elapsed % 800 / 800 * 360));
-            g.ScaleTransform(.76f, .76f);
-        }
-        else if (settings.VisualEffects)
-        {
-            float pulse = (float)Math.Sin(t * Math.PI);
-            g.RotateTransform((float)(360 * t * t * (3 - 2 * t)) * ((long)cycle % 2 == 0 ? 1 : -1));
-            float scale = 1 - .45f * pulse;
-            g.ScaleTransform(scale, scale);
-        }
-        g.DrawImage(source.Gemini ? geminiLogo : source.Claude ? claudeLogo : gptLogo, new Rectangle(-13, -13, 26, 26));
-        g.Restore(saved);
+        int frame = MarkFrame(source);
+        DrawMark(g, source, x, y, frame);
         string? plan = source.Data?.PlanLabel;
-        string? account = source.AccountLabel;
+        string? account = source.AccountLabel is { } own ? Lang.Show(own) : null;
         bool secondLine = plan is not null || account is not null;
-        DrawBrand(g, name, accent, new RectangleF(x + 3, y + (secondLine ? 28 : 31), 66, 13),
-            EffectTime + motion.Offset, secondLine);
+        DrawBrand(g, source.Kind, name, accent, new RectangleF(x + 3, y + (secondLine ? source.Claude ? 26 : 27 : 31), 66, 13), frame); // the cloud leaves room above
         if (account is not null)
         {
             // Several Claude accounts: the account label goes under the brand, with the plan when it still fits.
@@ -979,39 +1125,65 @@ internal sealed partial class MonitorForm : Form
             if (plan is not null && g.MeasureString(text, accountFont, PointF.Empty, StringFormat.GenericTypographic).Width > area.Width) text = account;
             DrawText(g, text, accountFont, TimeColor, area, true);
         }
-        else if (plan is not null) DrawText(g, source.Gemini ? "CLI · " + plan : plan, planFont, TimeColor, new RectangleF(x + 2, y + 39, 68, 8), true);
+        else if (plan is not null) DrawText(g, plan, planFont, TimeColor, new RectangleF(x + 2, y + 39, 68, 8), true);
+        y -= TopRoom / 2; // what stands beside the mark: in the middle of the row
         if (!source.Enabled || source.Connecting)
         {
-            DrawText(g, source.Enabled ? "브라우저 로그인 대기 중" : "비활성 · 연결 관리에서 켜기", valueFont,
-                source.Enabled ? LabelColor : Muted, new RectangleF(x + 79, y + 10, 400, 30));
+            DrawWords(g, x, y, Lang.Show(source.Enabled ? "브라우저 로그인 대기 중" : "비활성"), source.Enabled ? null : Lang.T("정보(!)에서 켜기", "Turn on in Info (!)"), source.Enabled ? LabelColor : Muted);
             return;
         }
-        bool outdated = source.Failed || source.Data is null || DateTimeOffset.UtcNow - source.Data.Retrieved > TimeSpan.FromMinutes(2);
+        if (source.NeedsCli)
+        {
+            DrawWords(g, x, y, Lang.Show(source.CliOutdated ? "CLI 업데이트 필요" : "CLI 설치 필요"), Lang.T("정보(!)에서 글 복사", "Copy the text in Info (!)"), LabelColor);
+            return;
+        }
+        var rows = QuotaRows(source.Data);
+        if (rows.Count == 0)
+        {
+            DrawWords(g, x, y, Lang.Show(source.Status), source.Status == "로그인 필요" ? Lang.T("정보(!)에서 브라우저 로그인", "Sign in from Info (!)") : null, LabelColor);
+            return;
+        }
+        bool outdated = source.Failed || DateTimeOffset.UtcNow - source.Data!.Retrieved > TimeSpan.FromMinutes(7); // nobody there: asked every 5 minutes
         using var dot = new SolidBrush(outdated ? Color.FromArgb(211, 157, 92) : accent);
         g.FillEllipse(dot, x + 70, y + 34, 4, 4);
         bool pro = UsesPremiumPalette(source.Kind, source.Data);
-        bool weeklyOnly = PanelWidth(source) < ServiceWidth;
-        if (!weeklyOnly)
-            DrawQuota(g, source.Data?.FiveHour, x + 79, y, source.Data?.PrimaryLabel ?? (source.Gemini ? "모델1" : "5시간"), source.Kind, outdated, 200, pro);
-        string weeklyTitle = source.Data?.SecondaryLabel ?? (source.Gemini ? "모델2" : "주간");
-        if (source.Claude && source.Data is { ScopedWeekly.Count: > 0 } scopedData)
-            DrawScopedWeekly(g, scopedData.Weekly, weeklyTitle, scopedData.ScopedWeekly[0], x + (weeklyOnly ? 79 : 289), y, source.Kind, outdated, pro);
-        else
-            DrawQuota(g, source.Data?.Weekly, x + (weeklyOnly ? 79 : 289), y, weeklyTitle, source.Kind, outdated, 200, pro);
+        // One line per limit, as the 3D office's bar: three lines are thinner, so every panel is as high.
+        bool compact = rows.Count > 2;
+        int height = compact ? CompactLine : QuotaLine, step = compact ? 15 : 21, top = y + (RowHeight - TopRoom - step * (rows.Count - 1) - height) / 2;
+        for (int row = 0; row < rows.Count; row++)
+            DrawQuota(g, rows[row].Quota, x + 79, top + row * step, rows[row].Title, source.Kind, outdated, QuotaWidth, pro, compact, crimson: rows[row].Scoped);
     }
 
-    /// <summary>Model-scoped weekly limit (e.g. Fable) present: the weekly gauge becomes two stacked compact bars, all models on top.</summary>
-    private void DrawScopedWeekly(Graphics g, Quota? weekly, string title, ScopedQuota scoped, int x, int y, ServiceKind kind, bool outdated, bool pro, int width = 200)
+    private const int QuotaLine = 18, CompactLine = 14, QuotaWidth = 202;
+
+    /// <summary>The limits this account has, in the 3D office's order; a missing one is not drawn.</summary>
+    internal static IReadOnlyList<(string Title, Quota Quota, bool Scoped)> QuotaRows(Snapshot? data)
     {
-        DrawQuota(g, weekly, x, y + 4, title, kind, outdated, width, pro, compact: true);
-        DrawQuota(g, scoped.Quota, x, y + 25, scoped.Label, kind, outdated, width, pro, compact: true, crimson: true);
+        var rows = new List<(string, Quota, bool)>();
+        if (data?.FiveHour is { } five) rows.Add((data.PrimaryLabel ?? "5시간", five, false));
+        if (data?.Weekly is { } weekly) rows.Add((data.SecondaryLabel ?? "주간", weekly, false));
+        if (data?.ScopedWeekly is [var scoped, ..]) rows.Add((scoped.Label, scoped.Quota, true));
+        return rows;
     }
 
-    // Compact gauge: 15px text line over a 6px bar (y+15..y+21), so two fit in one 50px row.
-    // Fonts are 0.5px smaller than the first cut so the top line keeps a gap from the cell border.
-    private readonly Font compactLabelFont = new("맑은 고딕", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font compactValueFont = new("맑은 고딕", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font compactTimeFont = new("맑은 고딕", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+    /// <summary>The same short names as the 3D office (usage-hud.js SHORT_TITLES).</summary>
+    internal static string ShortTitle(string title) => title switch
+    {
+        "5시간" => "5h", "주간" => "7d", "월간" => "30d", "Fable" => "Fa", "Opus" => "Op", "Sonnet" => "Sn", "Haiku" => "Hk", "Gemini" => "Gem", "Claude·GPT" => "C·G",
+        _ => title.Length > 3 ? title[..2] : title
+    };
+
+    private void DrawWords(Graphics g, int x, int y, string text, string? hint, Color color)
+    {
+        DrawText(g, text, valueFont, color, new RectangleF(x + 79, y + (hint is null ? 15 : 6), QuotaWidth, 20));
+        if (hint is not null) DrawText(g, hint, hintFont, Muted, new RectangleF(x + 79, y + 25, QuotaWidth, 18));
+    }
+
+    // Three lines in one panel: smaller letters and a thinner bar.
+    private readonly Font compactLabelFont = new("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font compactValueFont = new("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font compactTimeFont = new("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+    private readonly Font hintFont = new("맑은 고딕", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
 
     // Fable bar fill: blend the band toward crimson (text stays untouched). The <=20% warning band is left
     // as-is, so its bright pink-red stays distinguishable from the darker crimson-tinted normal bands.
@@ -1036,7 +1208,7 @@ internal sealed partial class MonitorForm : Form
 
     private static Color RemainingColor(double remaining, ServiceKind kind)
     {
-        if (kind != ServiceKind.Gemini) return RemainingColor(remaining, kind == ServiceKind.Claude);
+        if (kind is not (ServiceKind.Antigravity or ServiceKind.Gemini)) return RemainingColor(remaining, kind == ServiceKind.Claude);
         return remaining <= 20 ? Color.FromArgb(255, 112, 124) : remaining >= 80 ? Color.FromArgb(135, 190, 255) :
             remaining >= 60 ? Color.FromArgb(166, 181, 255) : remaining >= 40 ? Color.FromArgb(204, 174, 255) : Color.FromArgb(255, 184, 126);
     }
@@ -1058,27 +1230,18 @@ internal sealed partial class MonitorForm : Form
 
     private void DrawQuota(Graphics g, Quota? quota, int x, int y, string title, ServiceKind kind, bool outdated, int width = 200, bool pro = false, bool compact = false, bool crimson = false)
     {
+        // "5h [bar] 81% 3h36m": x and y are the line's corner, width its whole length.
         bool valid = quota is not null && !quota.Expired;
-        // Normal: text y+7..26, bar y+31..40 (7px fill). Compact: text y..15, bar y+15..21 (4px fill).
-        int textY = compact ? 0 : 7, textH = compact ? 15 : 19, barY = compact ? 15 : 31, fillH = compact ? 4 : 7;
-        var label = compact ? compactLabelFont : labelFont;
-        var valueF = compact ? compactValueFont : valueFont;
-        var timeF = compact ? compactTimeFont : timeFont;
-        DrawText(g, title, label, pro ? Color.FromArgb(238, 197, 255) : LabelColor, new RectangleF(x, y + textY, 36, textH));
-        var remaining = valid ? $"{quota!.Remaining:0.#}% 남음" : quota?.Expired == true ? "확인 중" : "—";
+        int lineH = compact ? CompactLine : QuotaLine, fillH = compact ? 6 : 8, barY = (lineH - fillH - 2) / 2;
+        const int labelW = 24, percentW = 39, timeW = 46;
+        RectangleF Cell(int left, int cellWidth) => new(x + left, y - 2, cellWidth, lineH + 4);
         var color = valid ? RemainingColor(pro ? 100 : quota!.Remaining, kind) : Muted;
-        DrawText(g, remaining, valueF, color, new RectangleF(x + 36, y + textY, 71, textH));
         var band = crimson && valid && (pro || quota!.Remaining > 20) ? CrimsonTint(color) : color;
-        string countdown = Countdown(quota?.Reset);
-        if (countdown.Length > 0 && g.IsVisible(new RectangleF(x + 107, y + textY, width - 107, textH)))
-        {
-            var state = g.Save();
-            float measured = g.MeasureString(countdown, timeF).Width + 2;
-            g.TranslateTransform(x + 107, y + textY);
-            g.ScaleTransform(Math.Min(1, (width - 107) / measured), 1);
-            DrawText(g, countdown, timeF, TimeColor, new RectangleF(0, 0, measured, textH));
-            g.Restore(state);
-        }
+        DrawFitted(g, ShortTitle(title), compact ? compactLabelFont : labelFont, pro ? Color.FromArgb(238, 197, 255) : LabelColor, Cell(0, labelW), end: false);
+        DrawFitted(g, valid ? $"{quota!.Remaining:0.#}%" : "—", compact ? compactValueFont : percentFont, color, Cell(width - timeW - percentW, percentW));
+        DrawFitted(g, ShortCountdown(quota?.Reset), compact ? compactTimeFont : timeFont, TimeColor, Cell(width - timeW, timeW));
+        x += labelW;
+        width -= labelW + percentW + timeW;
         using var track = new SolidBrush(Color.FromArgb(12, 16, 22));
         using var outline = new Pen(outdated ? Color.FromArgb(211, 157, 92) : Color.FromArgb(151, 166, 185));
         g.FillRectangle(track, x, y + barY, width, fillH + 2);
@@ -1135,10 +1298,35 @@ internal sealed partial class MonitorForm : Form
     {
         if (reset is null) return "";
         var left = reset.Value - DateTimeOffset.UtcNow;
-        if (left <= TimeSpan.Zero) return "초기화 여부 확인 중";
-        if (left.TotalDays >= 1) return $"{(int)left.TotalDays}일 {left.Hours}시간 후";
-        if (left.TotalHours >= 1) return $"{(int)left.TotalHours}시간 {left.Minutes}분 후";
-        return $"{Math.Max(1, (int)Math.Ceiling(left.TotalMinutes))}분 후";
+        if (left <= TimeSpan.Zero) return Lang.T("초기화 여부 확인 중", "checking reset");
+        if (left.TotalDays >= 1) return Lang.T($"{(int)left.TotalDays}일 {left.Hours}시간 후", $"in {(int)left.TotalDays}d {left.Hours}h");
+        if (left.TotalHours >= 1) return Lang.T($"{(int)left.TotalHours}시간 {left.Minutes}분 후", $"in {(int)left.TotalHours}h {left.Minutes}m");
+        int minutes = Math.Max(1, (int)Math.Ceiling(left.TotalMinutes));
+        return Lang.T($"{minutes}분 후", $"in {minutes}m");
+    }
+
+    /// <summary>As the 3D office: "5d22h", "3h36m", "12m".</summary>
+    internal static string ShortCountdown(DateTimeOffset? reset)
+    {
+        if (reset is null) return "";
+        var left = reset.Value - DateTimeOffset.UtcNow;
+        if (left <= TimeSpan.Zero) return Lang.T("확인 중", "checking");
+        if (left.TotalDays >= 1) return $"{(int)left.TotalDays}d{left.Hours}h";
+        if (left.TotalHours >= 1) return $"{(int)left.TotalHours}h{left.Minutes}m";
+        return $"{Math.Max(1, (int)Math.Ceiling(left.TotalMinutes))}m";
+    }
+
+    /// <summary>Narrowed rather than cut when it is too long; right-aligned unless <paramref name="end"/> is false.</summary>
+    private static void DrawFitted(Graphics g, string text, Font font, Color color, RectangleF area, bool end = true)
+    {
+        if (text.Length == 0 || !g.IsVisible(area)) return;
+        float measured = g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width;
+        var state = g.Save();
+        g.TranslateTransform(end ? area.Right : area.X, area.Y);
+        g.ScaleTransform(Math.Min(1, (area.Width - 3) / measured), 1);
+        using var brush = new SolidBrush(color);
+        g.DrawString(text, font, brush, new PointF(end ? -measured : 0, (area.Height - font.GetHeight(g)) / 2), StringFormat.GenericTypographic);
+        g.Restore(state);
     }
 
     private static void DrawText(Graphics g, string text, Font font, Color color, RectangleF area, bool centered = false)
@@ -1164,24 +1352,36 @@ internal sealed partial class MonitorForm : Form
         {
             Cursor = Cursors.Hand;
             hoverPart = -20;
-            tooltip.SetToolTip(this, "캐릭터 클릭: 가까이 보기");
+            tooltip.SetToolTip(this, Lang.T("캐릭터 클릭: 가까이 보기", "Click the character for a close-up"));
             return;
         }
         int button = -1;
         for (int i = toolsExpanded ? 0 : 8; i <= Office3dButton; i++) if (ButtonBounds(i).Contains(point)) { button = i; break; }
         var source = Panels().FirstOrDefault(p => p.Bounds.Contains((int)point.X, (int)point.Y)).Source;
         int service = source is null ? -1 : (int)source.Kind;
-        int part = button >= 0 ? button + 3 : service;
+        int part = button >= 0 ? button + 4 : service;
         bool overIcon = Panels().Any(panel => ServiceIconBounds(panel.Bounds).Contains(point));
         Cursor = button >= 0 || overIcon ? Cursors.Hand : Cursors.SizeAll;
         if (part == hoverPart) return;
         hoverPart = part;
         if (button >= 0)
         {
-            tooltip.SetToolTip(this, button switch { 0 => TopMost ? "최상단 고정 해제" : "최상단 고정", 1 => vertical ? "가로 모드로 전환" : "세로 모드로 전환", 2 => "캐릭터 크기 키우기", 3 => "종료", 4 => "트레이로 숨기기", 5 => "캐릭터 크기 줄이기", 6 => "캐릭터 선택", 7 => "정보", Office3dButton => Office3dAvailable ? "3D 사무실 열기" : "3D 사무실 소개·설치", _ => toolsExpanded ? "버튼 목록 접기" : "버튼 목록 펼치기" });
+            tooltip.SetToolTip(this, button switch
+            {
+                0 => TopMost ? Lang.T("최상단 고정 해제", "Stop keeping on top") : Lang.T("최상단 고정", "Keep on top"),
+                1 => vertical ? Lang.T("가로 모드로 전환", "Switch to horizontal") : Lang.T("세로 모드로 전환", "Switch to vertical"),
+                2 => Lang.T("캐릭터 크기 키우기", "Bigger character"),
+                3 => Lang.T("종료", "Quit"),
+                4 => Lang.T("트레이로 숨기기", "Hide to tray"),
+                5 => Lang.T("캐릭터 크기 줄이기", "Smaller character"),
+                6 => Lang.T("캐릭터 선택", "Choose character"),
+                7 => Lang.T("정보", "Info"),
+                Office3dButton => Office3dAvailable ? Lang.T("3D 사무실 열기", "Open the 3D office") : Lang.T("3D 사무실 소개·설치", "About and install the 3D office"),
+                _ => toolsExpanded ? Lang.T("버튼 목록 접기", "Hide buttons") : Lang.T("버튼 목록 펼치기", "Show buttons")
+            });
             return;
         }
-        tooltip.SetToolTip(this, source is null || point.X >= ServiceAreaWidth ? "" : "아이콘 클릭: 연결 새로고침");
+        tooltip.SetToolTip(this, source is null || point.X >= ServiceAreaWidth ? "" : Lang.T("아이콘 클릭: 연결 새로고침", "Click the icon to refresh"));
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -1214,6 +1414,7 @@ internal sealed partial class MonitorForm : Form
         if (disposing)
         {
             if (!IsDisposed) { updateLifetime.Cancel(); updateLifetime.Dispose(); }
+            Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;
             timer.Dispose(); tooltip.Dispose();
             connections?.Close();
             office3dIntro?.Close();
@@ -1223,9 +1424,10 @@ internal sealed partial class MonitorForm : Form
             trayIcon?.Dispose(); trayMenu?.Dispose(); characterMenu.Dispose();
             foreach (var icon in characterIcons) icon.Dispose();
             foreach (var source in sources) source.Changed -= RefreshDisplay;
-            applicationIcon.Dispose(); gptLogo.Dispose(); claudeLogo.Dispose(); geminiLogo.Dispose();
-            labelFont.Dispose(); valueFont.Dispose(); timeFont.Dispose(); brandFont.Dispose(); buttonFont.Dispose(); planFont.Dispose(); accountFont.Dispose();
-            compactLabelFont.Dispose(); compactValueFont.Dispose(); compactTimeFont.Dispose();
+            applicationIcon.Dispose(); fade.Dispose();
+            foreach (var sheet in markSheets.Values) sheet.Dispose();
+            labelFont.Dispose(); percentFont.Dispose(); valueFont.Dispose(); timeFont.Dispose(); brandFont.Dispose(); buttonFont.Dispose(); planFont.Dispose(); accountFont.Dispose();
+            compactLabelFont.Dispose(); compactValueFont.Dispose(); compactTimeFont.Dispose(); hintFont.Dispose();
             brandFormat.Dispose();
             ClearBrandGlyphs();
         }

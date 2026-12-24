@@ -16,7 +16,6 @@ internal static class Program
         {
             // Verification keeps the single default Claude folder (CLAUDE_CONFIG_DIR or ~/.claude), as before.
             using var verifyClaude = new UsageSource(true);
-            using var verifyGemini = new UsageSource(ServiceKind.Gemini);
             Verify(args[1], codex, verifyClaude);
             return;
         }
@@ -26,9 +25,12 @@ internal static class Program
         using var accounts = accountSet;
         using var claudeSources = new SourceGroup(claudes);
         var claude = claudes[0];
+        using var antigravity = new UsageSource(ServiceKind.Antigravity);
         using var gemini = new UsageSource(ServiceKind.Gemini);
         // --from-3d: 3D 사무실 앱이 '바로 줄이기'로 실행할 때 붙는 인자. 별도 동작 없이 일반 실행과 같다.
         bool watchTest = args.Length == 2 && args[0] == "--watch-test";
+        // Checks (--verify, --watch-test) stay Korean; a normal start follows the language file shared with the 3D office.
+        if (!watchTest) Lang.Load(Lang.Follow = Lang.FilePath);
         string mutexName = watchTest ? "Local\\AiUsageMonitorAppVerification" : "Local\\AiUsageMonitorApp";
         using var instance = new Mutex(true, mutexName, out bool first);
         if (!first)
@@ -39,7 +41,7 @@ internal static class Program
             return;
         }
         using var showSignal = watchTest ? null : new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
-        using var form = new MonitorForm(codex, claude, settings: args.Length == 2 && args[0] == "--watch-test" ? new MonitorSettings() : null, gemini: gemini,
+        using var form = new MonitorForm(codex, claude, settings: args.Length == 2 && args[0] == "--watch-test" ? new MonitorSettings() : null, antigravity: antigravity, gemini: gemini,
             additionalClaude: claudes.Skip(1).ToArray());
         if (args.Length == 2 && args[0] == "--watch-test")
         {
@@ -61,7 +63,7 @@ internal static class Program
                     initialClaude = claude.Data;
                     baseline = DateTimeOffset.UtcNow;
                 }
-                if (baseline is not null && DateTimeOffset.UtcNow - baseline < TimeSpan.FromSeconds(65)) return;
+                if (baseline is not null && DateTimeOffset.UtcNow - baseline < TimeSpan.FromSeconds(130)) return;
                 if (baseline is null && DateTimeOffset.UtcNow - started < TimeSpan.FromSeconds(90)) return;
                 checkTimer.Stop();
                 bool passed = initialCodex is not null && initialClaude is not null && !codex.Failed && !claude.Failed &&
@@ -84,6 +86,7 @@ internal static class Program
                 catch (InvalidOperationException) { }
             }, null, Timeout.Infinite, false);
         Application.Run(form);
+        UsageCli.Shared.Stop();
         showWait?.Unregister(null);
     }
 
@@ -105,37 +108,17 @@ internal static class Program
         }
 
         ServiceConnectionChecks.Run(directory, Assert);
-        using (var json = JsonDocument.Parse("{\"five_hour\":{\"utilization\":91,\"resets_at\":\"2026-10-12T05:00:00Z\"},\"seven_day\":null}"))
+        var at = new DateTimeOffset(2026, 12, 23, 3, 0, 0, TimeSpan.Zero);
+        var parsed = UsageText.Claude("Current session: 91% used · resets 3:30pm (Asia/Seoul)", at);
+        Assert(parsed.FiveHour?.Remaining == 9 && parsed.FiveHour.Reset == new DateTimeOffset(2026, 12, 23, 6, 30, 0, TimeSpan.Zero), "Claude 사용률을 남은 비율로 변환하고 초기화 시각을 읽음");
+        Assert(parsed.Weekly is null && parsed.ScopedWeekly.Count == 0, "미제공 한도를 100%로 오표시하지 않음");
+        parsed = UsageText.Claude("Current session: 101% used\nCurrent week (all models): 0% used\nCurrent week (Fable): 4.9% used", at);
+        Assert(parsed.FiveHour is null, "범위 밖 사용률 거부");
+        Assert(parsed.Weekly is { Remaining: 100, Reset: null } && parsed.ScopedWeekly is [{ Label: "Fable", Quota.Used: 4.9 }], "0%와 시간 미제공, 모델별 주간 한도(Fable) 처리");
+        using (var json = JsonDocument.Parse("{\"rateLimits\":{\"primary\":{\"usedPercent\":31,\"resetsAt\":1792300435,\"windowDurationMins\":10080},\"secondary\":{\"usedPercent\":1,\"resetsAt\":1791790491,\"windowDurationMins\":300}}}"))
         {
-            var result = UsageParser.Parse(json.RootElement, true, DateTimeOffset.UtcNow);
-            Assert(result.FiveHour?.Remaining == 9, "Claude 사용률을 남은 비율로 변환");
-            Assert(result.Weekly is null, "미제공 한도를 100%로 오표시하지 않음");
-        }
-        using (var json = JsonDocument.Parse("{\"five_hour\":{\"utilization\":10,\"resets_at\":null},\"seven_day\":{\"utilization\":20,\"resets_at\":null},\"seven_day_opus\":null,\"seven_day_sonnet\":null,\"limits\":[{\"kind\":\"session\",\"percent\":10},{\"kind\":\"weekly_all\",\"percent\":20}]}"))
-            Assert(UsageParser.Parse(json.RootElement, true, DateTimeOffset.UtcNow).ScopedWeekly.Count == 0, "모델별 주간 한도가 없는 응답(Team)은 추가 줄 없음");
-        using (var json = JsonDocument.Parse("{\"five_hour\":{\"utilization\":10,\"resets_at\":null},\"seven_day\":{\"utilization\":20,\"resets_at\":null},\"limits\":[{\"kind\":\"weekly_scoped\",\"group\":\"weekly\",\"percent\":5,\"percent_precise\":4.9,\"severity\":\"normal\",\"resets_at\":\"2026-12-15T05:59:59Z\",\"scope\":{\"model\":{\"id\":null,\"display_name\":\"Fable\"},\"surface\":null},\"is_active\":false}]}"))
-        {
-            var scoped = UsageParser.Parse(json.RootElement, true, DateTimeOffset.UtcNow).ScopedWeekly;
-            Assert(scoped.Count == 1 && scoped[0].Label == "Fable" && Math.Abs(scoped[0].Quota.Used - 4.9) < 1e-9 &&
-                scoped[0].Quota.Reset == DateTimeOffset.Parse("2026-12-15T05:59:59Z"), "limits의 모델별 주간 한도(Fable)를 정밀 사용률·리셋 시각으로 읽음");
-        }
-        using (var json = JsonDocument.Parse("{\"limits\":[{\"kind\":\"weekly_scoped\",\"percent\":7,\"scope\":{\"model\":{\"display_name\":\"Fable\"}}},{\"kind\":\"weekly_scoped\",\"percent\":5,\"scope\":null},{\"kind\":\"weekly_scoped\",\"percent\":\"x\",\"scope\":{\"model\":{\"display_name\":\"Bad\"}}},3,null]}"))
-        {
-            var scoped = UsageParser.Parse(json.RootElement, true, DateTimeOffset.UtcNow).ScopedWeekly;
-            Assert(scoped.Count == 1 && scoped[0].Quota.Used == 7 && scoped[0].Quota.Reset is null, "percent_precise 없으면 percent 사용·이상 항목은 건너뜀");
-        }
-        using (var json = JsonDocument.Parse("{\"limits\":{\"kind\":\"weekly_scoped\"}}"))
-            Assert(UsageParser.Parse(json.RootElement, true, DateTimeOffset.UtcNow).ScopedWeekly.Count == 0, "limits가 배열이 아니어도 예외 없이 빈 목록");
-        using (var json = JsonDocument.Parse("{\"rate_limit\":{\"primary_window\":{\"used_percent\":31,\"reset_at\":1792300435,\"limit_window_seconds\":604800},\"secondary_window\":{\"used_percent\":1,\"reset_at\":1791790491,\"limit_window_seconds\":18000}}}"))
-        {
-            var result = UsageParser.Parse(json.RootElement, false, DateTimeOffset.UtcNow);
+            var result = UsageParser.Codex(json.RootElement, DateTimeOffset.UtcNow);
             Assert(result.FiveHour?.Remaining == 99 && result.Weekly?.Remaining == 69, "Codex 기간 길이로 5시간·주간 구분");
-        }
-        using (var json = JsonDocument.Parse("{\"five_hour\":{\"utilization\":101,\"resets_at\":null},\"seven_day\":{\"utilization\":0,\"resets_at\":null}}"))
-        {
-            var result = UsageParser.Parse(json.RootElement, true, DateTimeOffset.UtcNow);
-            Assert(result.FiveHour is null, "범위 밖 사용률 거부");
-            Assert(result.Weekly?.Remaining == 100 && result.Weekly.Reset is null, "0%와 시간 미제공 처리");
         }
         Assert(new Quota(75, DateTimeOffset.UtcNow.AddSeconds(-1)).Expired, "초기화 시각이 지난 데이터 표시 보류");
         Assert(MonitorForm.Countdown(DateTimeOffset.UtcNow.AddSeconds(-1)) == "초기화 여부 확인 중", "초기화 후 임의로 100%를 표시하지 않음");
@@ -153,10 +136,10 @@ internal static class Program
         var desktopRandom = new Random(79);
         foreach (var areas in layouts) for (int i = 0; i < 1000; i++)
         {
-            var fitted = DesktopBounds.Fit(new Rectangle(desktopRandom.Next(-5000, 6000), desktopRandom.Next(-1000, 2500), desktopRandom.Next(200, 3000), desktopRandom.Next(20, 1200)), areas, new Size(1094, 50), i % 9);
+            var fitted = DesktopBounds.Fit(new Rectangle(desktopRandom.Next(-5000, 6000), desktopRandom.Next(-1000, 2500), desktopRandom.Next(200, 3000), desktopRandom.Next(20, 1200)), areas, new Size(674, 50), i % 9);
             if (!DesktopBounds.Area(fitted, areas).Contains(fitted)) throw new InvalidOperationException("다중 모니터 경계 제한 검증 실패");
         }
-        var crossing = DesktopBounds.Fit(new Rectangle(1700, 300, 1094, 50), layouts[0], new Size(1094, 50));
+        var crossing = DesktopBounds.Fit(new Rectangle(1700, 300, 674, 50), layouts[0], new Size(674, 50));
         Assert(crossing.X == 1700 && crossing.Right > 1920, "모니터 경계를 가로질러 좌우 이동 허용");
         tests.Add("서로 다른 높이·음수 좌표·화면 사이 빈틈 포함 2000개 다중 모니터 경계 사례 통과");
         PetChecks.Run(Path.Combine(directory, "펫 검증"), Assert);
@@ -191,7 +174,7 @@ internal static class Program
             single.DrawToBitmap(screenshot, new Rectangle(Point.Empty, single.Size));
             screenshot.Save(Path.Combine(directory, "Claude만 실제 사용량.png"));
         }
-        using (var palette = new MonitorForm(codex, claude, false))
+        using (var palette = new MonitorForm(codex, claude, false, new MonitorSettings { VisualEffects = false })) // the plain colour, without light waves
         using (var image = new Bitmap(220, 50))
         using (var graphics = Graphics.FromImage(image))
         {
@@ -200,13 +183,13 @@ internal static class Program
             {
                 graphics.Clear(Color.Black);
                 palette.DrawQuota(graphics, new Quota(29, DateTimeOffset.UtcNow.AddHours(1)), 0, 0, "5시간", isClaude, outdated);
-                Assert(image.GetPixel(10, 34) == MonitorForm.RemainingColor(71, isClaude),
+                Assert(image.GetPixel(30, 8) == MonitorForm.RemainingColor(71, isClaude),
                     (isClaude ? "Claude" : "Codex") + (outdated ? " 일시 오류·지연 중에도" : " 정상 조회 시") + " 71% 잔량 구간 색상으로 실제 렌더링");
                 if (outdated) image.Save(Path.Combine(directory, isClaude ? "Claude 71% 조회 지연 색상.png" : "Codex 71% 조회 지연 색상.png"));
             }
             graphics.Clear(Color.Black);
             palette.DrawQuota(graphics, new Quota(29, DateTimeOffset.UtcNow.AddSeconds(-1)), 0, 0, "5시간", true, true);
-            Assert(image.GetPixel(10, 34) == Color.FromArgb(12, 16, 22), "초기화 시각이 지난 값은 색상 바를 채우지 않고 확인 대기");
+            Assert(image.GetPixel(30, 8) == Color.FromArgb(12, 16, 22), "초기화 시각이 지난 값은 색상 바를 채우지 않고 확인 대기");
         }
         using var form = new MonitorForm(codex, claude, false);
         form.CreateControl();
@@ -216,7 +199,7 @@ internal static class Program
         form.Show();
         Application.DoEvents();
         var window = form.Handle;
-        Assert(!form.ToolsExpanded && form.DesignSize == new Size(1030, 50), "기본 화면은 버튼 목록을 접은 가로 한 줄");
+        Assert(!form.ToolsExpanded && form.DesignSize == new Size(610, MonitorForm.RowHeight), "기본 화면은 버튼 목록을 접은 가로 한 줄");
         form.ToggleTools();
         Assert((GetWindowLong(window, -20) & 0x40000) == 0, "실제 창의 작업표시줄 표시 스타일 비활성화");
         void Capture(string name)
@@ -235,7 +218,7 @@ internal static class Program
             MonitorForm.SendMessage(window, 0x202, IntPtr.Zero, (IntPtr)((y << 16) | x));
         }
         var random = new Random(42);
-        foreach (var design in new[] { new Size(1094, 50), new Size(594, 100) })
+        foreach (var design in new[] { new Size(674, 50), new Size(384, 100) })
         foreach (var area in new[] { new Rectangle(0, 0, 1920, 1040), new Rectangle(-1920, -200, 1920, 1040), new Rectangle(0, 0, 320, 240) })
         for (int i = 0; i < 200; i++)
         {
@@ -255,11 +238,11 @@ internal static class Program
                 Marshal.StructureToPtr(new MonitorForm.NativeRect(new Rectangle(areaNow.Left - 100, areaNow.Top - 100, 900, 400)), pointer, false);
                 MonitorForm.SendMessage(window, 0x214, (IntPtr)edge, pointer);
                 var resized = Marshal.PtrToStructure<MonitorForm.NativeRect>(pointer).Rectangle;
-                if (!MonitorForm.WithinDesktop(resized) || Math.Abs(resized.Height - resized.Width * 50.0 / 1124) > 1)
+                if (!MonitorForm.WithinDesktop(resized) || Math.Abs(resized.Height - resized.Width * (double)MonitorForm.RowHeight / 704) > 1)
                     throw new InvalidOperationException("테두리 크기 조절 검증 실패");
             }
             tests.Add("Windows의 8방향 테두리 크기 조절 메시지: 비율·경계 유지");
-            Marshal.StructureToPtr(new MonitorForm.NativeRect(new Rectangle(areaNow.Left - 200, areaNow.Top - 200, 1094, 50)), pointer, false);
+            Marshal.StructureToPtr(new MonitorForm.NativeRect(new Rectangle(areaNow.Left - 200, areaNow.Top - 200, 674, 50)), pointer, false);
             MonitorForm.SendMessage(window, 0x216, IntPtr.Zero, pointer);
             var moved = Marshal.PtrToStructure<MonitorForm.NativeRect>(pointer).Rectangle;
             Assert(MonitorForm.WithinDesktop(moved), "Windows 드래그 이동 메시지의 화면 경계 제한");
@@ -294,17 +277,17 @@ internal static class Program
         Assert(form.OrangeHeight == orangeBefore, "크게 확대한 뒤 − 버튼으로 원래 크기 복원");
         form.ClientSize = new Size(10000, 10000);
         Assert(form.ClientSize == form.Size && MonitorForm.WithinDesktop(form.Bounds), "화면보다 크게 요청해도 실제 창과 그리기 영역이 일치하여 버튼이 잘리지 않음");
-        form.ClientSize = new Size(1124, 50);
+        form.ClientSize = new Size(704, MonitorForm.RowHeight);
         form.PreviewOrange(0.15, 0.2);
         Capture("미리보기.png");
-        form.ClientSize = new Size(899, 40);
+        form.ClientSize = new Size(563, (int)Math.Round(MonitorForm.RowHeight * .8));
         ClickButton(1);
-        Assert(form.DesignSize == new Size(624, 100) && form.ClientSize == new Size(499, 80), "전환 버튼 클릭으로 배율을 유지한 Codex·Claude 두 줄 배치");
+        Assert(form.DesignSize == new Size(414, MonitorForm.RowHeight * 2) && form.ClientSize == new Size(331, (int)Math.Round(MonitorForm.RowHeight * 1.6)), "전환 버튼 클릭으로 배율을 유지한 Codex·Claude 두 줄 배치");
         Capture("세로 축소.png");
         ClickButton(1);
-        Assert(form.DesignSize == new Size(1124, 50) && form.ClientSize == new Size(899, 40), "전환 버튼 재클릭으로 배율을 유지한 가로 배치 복원");
+        Assert(form.DesignSize == new Size(704, MonitorForm.RowHeight) && form.ClientSize == new Size(563, (int)Math.Round(MonitorForm.RowHeight * .8)), "전환 버튼 재클릭으로 배율을 유지한 가로 배치 복원");
         Capture("가로 축소.png");
-        form.ClientSize = new Size(1124, 50);
+        form.ClientSize = new Size(704, MonitorForm.RowHeight);
         ClickButton(1);
         Capture("세로 미리보기.png");
         for (int selection = 0; selection < OrangeWalker.Characters.Length; selection++)
@@ -353,7 +336,7 @@ internal static class Program
             }
         }
         form.PreviewOrange(0.15, 0.2);
-        form.ClientSize = new Size(743, 125);
+        form.ClientSize = new Size(518, 125);
         Capture("세로 확대.png");
         form.ToggleLayout();
         form.ToggleTools();

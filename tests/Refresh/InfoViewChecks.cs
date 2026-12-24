@@ -19,7 +19,7 @@ internal static class InfoViewChecks
         Application.DoEvents();
         var controls = Descendants(dialog).ToArray();
         check(dialog.Text == "정보", "관리 창 이름을 정보로 표시");
-        check(controls.OfType<Label>().Any(label => label.Text == "아이콘 클릭하면 회전 및 연결 새로고침"), "정보 창 상단에 아이콘 동작 한 줄 안내");
+        check(controls.OfType<Label>().Any(label => label.Text.StartsWith("아이콘 클릭하면 연결 새로고침\n구름 Claude")), "정보 창 상단에 아이콘 동작 한 줄 안내");
         check(!controls.OfType<LinkLabel>().Any(link => link.Text.Contains("설치 안내")), "하단 서비스 설치 안내 제거");
         check(!controls.OfType<Label>().Any(label => label.Text.StartsWith("회전 화살표는")), "상시 표시하던 긴 기술 설명 제거");
         check(dialog.ClientSize.Height < 350 && dialog.BackColor.R == dialog.BackColor.G && dialog.BackColor.G == dialog.BackColor.B,

@@ -106,7 +106,9 @@ internal static class CharacterHoverChecks
                     walker.HitTestSprite(new PointF(x - 2, y), future, angle, .25, size) &&
                     walker.HitTestSprite(new PointF(x + 2, y), future, angle, .25, size)) stationary = new Point(x, y);
             if (stationary is not Point cursor) { check(false, mode + " 정지 커서 진입 재현 픽셀 준비"); continue; }
-            for (int tick = 1; tick <= 60 && !Field<bool>("characterHovered"); tick++) Advance(tick / 60d, cursor);
+            int tick = 1;
+            for (; tick <= 60 && !Field<bool>("characterHovered"); tick++) Advance(tick / 60d, cursor);
+            Advance(tick / 60d, cursor); // the first touch may be the very edge of the body: one more frame, as on screen
             var position = Position();
             double frameTime = FrameTime();
             Advance(2, cursor);

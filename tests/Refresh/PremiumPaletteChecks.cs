@@ -29,7 +29,7 @@ internal static class PremiumPaletteChecks
                 check(Premium(ServiceKind.Claude, Data(plan)), "Claude " + plan + " 프리미엄 팔레트");
             foreach (string plan in new[] { "Free", "Pro", "Team", "Enterprise", "Maximus", "" })
                 check(!Premium(ServiceKind.Claude, Data(plan)), "Claude " + plan + " 표준 팔레트");
-            check(!Premium(ServiceKind.Gemini, Data("Google AI Ultra", true)), "Gemini 등급은 이번 프리미엄 팔레트 대상 아님");
+            check(!Premium(ServiceKind.Antigravity, Data("Ultra", true)), "Antigravity는 이번 프리미엄 팔레트 대상 아님");
         }
         var proFill = typeof(MonitorForm).GetMethod("ProFill", flags)!;
         // 다섯 번째 인자는 1.3.13에서 추가된 진홍(모델별 한도) 여부다. 잔량별 무지개 유지는 아래에서 실제로 그려 확인한다.
@@ -55,12 +55,12 @@ internal static class PremiumPaletteChecks
                 bool same = true;
                 foreach (float fraction in new[] { .2f, .4f, .6f, .8f })
                 {
-                    float length = 198 * remaining / 100f;
-                    int smallX = 1 + (int)(length * fraction);
-                    float actualFraction = (smallX + .5f - 1) / length;
-                    int largeX = Math.Clamp((int)Math.Round(1 + 198 * actualFraction - .5f), 2, 197);
-                    var a = high.GetPixel(largeX, 35);
-                    var b = reduced.GetPixel(smallX, 35);
+                    float length = Bar * remaining / 100f;
+                    int smallX = Left + (int)(length * fraction);
+                    float actualFraction = (smallX + .5f - Left) / length;
+                    int largeX = Math.Clamp((int)Math.Round(Left + Bar * actualFraction - .5f), Left + 1, Left + Bar - 1);
+                    var a = high.GetPixel(largeX, 8);
+                    var b = reduced.GetPixel(smallX, 8);
                     if (Math.Abs(a.R - b.R) > 24 || Math.Abs(a.G - b.G) > 24 || Math.Abs(a.B - b.B) > 24)
                         Console.WriteLine($"{kind} {remaining}% fraction={actualFraction:F3}: full={a.R},{a.G},{a.B}, reduced={b.R},{b.G},{b.B}");
                     same &= Math.Abs(a.R - b.R) <= 24 && Math.Abs(a.G - b.G) <= 24 && Math.Abs(a.B - b.B) <= 24;
@@ -74,6 +74,9 @@ internal static class PremiumPaletteChecks
         }
     }
 
+    // The bar of a 309 px line, inside its outline: long enough to compare colours pixel by pixel.
+    private const int Left = 25, Bar = 198;
+
     private static Snapshot Data(string plan, bool codexPro = false) => new(null, null, DateTimeOffset.UtcNow, CodexPro: codexPro, PlanLabel: plan);
 
     private static readonly MethodInfo drawQuota = typeof(MonitorForm).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
@@ -83,10 +86,10 @@ internal static class PremiumPaletteChecks
     {
         settings.VisualEffects = effects;
         form.PreviewOrange(0, time);
-        var bitmap = new Bitmap(210, 50);
+        var bitmap = new Bitmap(320, 50);
         using var graphics = Graphics.FromImage(bitmap);
         graphics.Clear(Color.FromArgb(32, 38, 46));
-        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 200, premium, false, false });
+        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 309, premium, false, false });
         return bitmap;
     }
 
@@ -98,8 +101,8 @@ internal static class PremiumPaletteChecks
         foreach (double phase in new[] { 0d, .4, .8, 1.2, 1.6, 2 })
         {
             using var animated = Render(form, settings, kind, premium, 100, true, phase);
-            for (int y = 33; y <= 37; y++)
-                for (int x = 3; x < 197; x++)
+            for (int y = 6; y <= 11; y++)
+                for (int x = Left + 2; x < Left + Bar - 1; x++)
                 {
                     Color a = baseline.GetPixel(x, y), b = animated.GetPixel(x, y);
                     foreach (var pair in new[] { (a.R, b.R), (a.G, b.G), (a.B, b.B) })
