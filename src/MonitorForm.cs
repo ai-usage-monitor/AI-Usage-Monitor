@@ -8,7 +8,7 @@ namespace UsageMonitor;
 
 internal sealed partial class MonitorForm : Form
 {
-    private const int NameWidth = 58, ServiceWidth = NameWidth + QuotaWidth + 1, SingleWidth = ServiceWidth - 48;
+    private const int NameWidth = 58, ServiceWidth = NameWidth + QuotaWidth + 1, SingleWidth = ServiceWidth - 60;
     /// <summary>Room above a service, for its moving mark: the edge or the line above is not touched.</summary>
     internal const int TopRoom = 4;
     internal const int RowHeight = 42 + TopRoom;
@@ -78,7 +78,7 @@ internal sealed partial class MonitorForm : Form
     private int EnabledCount => sources is null ? 2 : sources.Count(source => source.Enabled);
     private int ServiceAreaWidth => folded ? FoldedAreaWidth : sources is null ? ServiceWidth * 2 : EnabledCount == 0 ? 260 :
         vertical ? ServiceWidth : ActiveSources.Sum(PanelWidth);
-    /// <summary>One limit alone: its numbers stand above and below the bar, so the row is as full as with two, and narrower.</summary>
+    /// <summary>One limit alone: its line is broken in two, so the row is as full as with two limits, and narrower.</summary>
     private static bool Single(UsageSource source) => source.Enabled && !source.Connecting && !source.NeedsCli && QuotaRows(source.Data).Count == 1;
     private int PanelWidth(UsageSource source) => !vertical && Single(source) ? SingleWidth : ServiceWidth;
     private IEnumerable<(UsageSource Source, Rectangle Bounds)> Panels()
@@ -1304,17 +1304,19 @@ internal sealed partial class MonitorForm : Form
         DrawBar(g, valid ? quota : null, x + LabelWidth, y + (QuotaLine - fillH - 2) / 2, bar, fillH, color, kind, outdated, pro && own is null);
     }
 
-    /// <summary>One limit alone: name and share left above the bar, the time below it.</summary>
+    /// <summary>One limit alone, on the two lines of a service with two and with the same letters: name and time, below them a shorter bar and the share left.</summary>
     private void DrawSingle(Graphics g, Quota quota, int x, int y, string title, ServiceKind kind, bool outdated, int width, bool pro, Color? own)
     {
-        const int fillH = 5;
+        const int fillH = 5, step = QuotaLine + 1, across = 67, bar = 32;
         bool valid = !quota.Expired;
-        int left = x + 4, across = width - 10;
+        int left = x + 4, top = y + (RowHeight - TopRoom - step - QuotaLine) / 2;
+        if (width >= QuotaWidth) left = x + LabelWidth; // stacked services: under the others' bars
+        RectangleF Cell(int from, int line, int cellWidth) => new(left + from, top + line * step - 2, cellWidth, QuotaLine + 4);
         var color = valid ? own ?? RemainingColor(pro ? 100 : quota.Remaining, kind) : Muted;
-        DrawFitted(g, ShortTitle(title), labelFont, valid ? own ?? LabelColor : LabelColor, new RectangleF(left, y + 1, across / 2, 20), end: false);
-        DrawFitted(g, valid ? $"{quota.Remaining:0}%" : "—", percentFont, color, new RectangleF(left + across / 2, y + 1, across - across / 2, 20));
-        DrawBar(g, valid ? quota : null, left, y + 20, across, fillH, color, kind, outdated, pro && own is null);
-        DrawFitted(g, ShortCountdown(quota.Reset), timeFont, TimeColor, new RectangleF(left, y + 25, across, 20));
+        DrawFitted(g, ShortTitle(title), labelFont, valid ? own ?? LabelColor : LabelColor, Cell(0, 0, 21), end: false);
+        DrawFitted(g, valid ? $"{quota.Remaining:0}%" : "—", percentFont, color, Cell(bar + 1, 1, across - bar - 1));
+        DrawBar(g, valid ? quota : null, left, top + step + (QuotaLine - fillH - 2) / 2, bar, fillH, color, kind, outdated, pro && own is null);
+        DrawFitted(g, ShortCountdown(quota.Reset), timeFont, TimeColor, Cell(24, 0, across - 24));
     }
 
     /// <summary>Antigravity in a panel as wide as the others: Gemini on the left, Claude·GPT on the right; five hours above the week.

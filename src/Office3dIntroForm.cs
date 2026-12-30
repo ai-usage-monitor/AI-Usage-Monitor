@@ -116,7 +116,7 @@ internal sealed class Office3dIntroForm : Form
         status.ForeColor = stage == Stage.Failed ? Color.FromArgb(255, 160, 140) : ForeColor;
         status.Text = stage switch
         {
-            Stage.Intro => Lang.T("다운로드 약 330MB · 설치 후 약 680MB", "About 330 MB to download · 680 MB installed"),
+            Stage.Intro => Lang.T("다운로드 약 354MB · 설치 후 약 700MB", "About 354 MB to download · 700 MB installed"),
             Stage.Downloading => Lang.T("3D 사무실을 받는 중", "Downloading the 3D office"),
             Stage.Installing => Lang.T("설치하는 중 (1분 정도 걸릴 수 있습니다)", "Installing (may take about a minute)"),
             Stage.Done => Lang.T("설치가 끝났습니다.", "Installed."),
