@@ -1156,10 +1156,11 @@ internal sealed partial class MonitorForm : Form
             DrawModelQuotas(g, models, x + NameWidth, y, source.Kind, outdated);
             return;
         }
-        // One line per limit, all alike: two lines stand a little further apart than three.
-        int step = rows.Count > 2 ? CloseLine : QuotaLine + 1, top = y + (RowHeight - TopRoom - step * (rows.Count - 1) - QuotaLine) / 2;
+        // One line per limit, all alike. Three take the height of two, with smaller letters and thinner bars.
+        bool close = rows.Count > 2;
+        int step = close ? 9 : QuotaLine + 1, top = y + (RowHeight - TopRoom - step * (rows.Count - 1) - QuotaLine) / 2;
         for (int row = 0; row < rows.Count; row++)
-            DrawQuota(g, rows[row].Quota, x + NameWidth, top + row * step, rows[row].Title, source.Kind, outdated, QuotaWidth, pro, LimitColor(source, rows, row));
+            DrawQuota(g, rows[row].Quota, x + NameWidth, top + row * step, rows[row].Title, source.Kind, outdated, QuotaWidth, pro, LimitColor(source, rows, row), close);
     }
 
     /// <summary>Claude's five hours and week are alike, a model's own week (Fable) a little deeper. Null: the color of the share left.</summary>
@@ -1234,6 +1235,7 @@ internal sealed partial class MonitorForm : Form
         if (hint is not null) DrawFitted(g, hint, hintFont, Muted, new RectangleF(x + NameWidth, y + 27, QuotaWidth, 18), end: false);
     }
 
+    private readonly Font closeFont = new("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel), closeTimeFont = new("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Pixel); // three lines
     private readonly Font hintFont = new("맑은 고딕", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
 
     // Fable bar fill: blend the band toward crimson (text stays untouched). The <=20% warning band is left
@@ -1279,17 +1281,17 @@ internal sealed partial class MonitorForm : Form
         return brush;
     }
 
-    private void DrawQuota(Graphics g, Quota? quota, int x, int y, string title, ServiceKind kind, bool outdated, int width = QuotaWidth, bool pro = false, Color? own = null)
+    private void DrawQuota(Graphics g, Quota? quota, int x, int y, string title, ServiceKind kind, bool outdated, int width = QuotaWidth, bool pro = false, Color? own = null, bool close = false)
     {
         // "5h [bar] 81% 3h36m": x and y are the line's corner, width its whole length.
         bool valid = quota is not null && !quota.Expired;
-        const int fillH = 5;
+        int fillH = close ? 4 : 5;
         RectangleF Cell(int left, int cellWidth) => new(x + left, y - 2, cellWidth, QuotaLine + 4);
         var color = valid ? own ?? RemainingColor(pro ? 100 : quota!.Remaining, kind) : Muted;
         int bar = width - LabelWidth - PercentWidth - TimeWidth;
-        DrawFitted(g, ShortTitle(title), labelFont, valid ? own ?? LabelColor : LabelColor, Cell(0, LabelWidth - 3));
-        DrawFitted(g, valid ? $"{quota!.Remaining:0}%" : "—", percentFont, color, Cell(LabelWidth + bar + 3, PercentWidth - 3), end: false);
-        DrawFitted(g, ShortCountdown(quota?.Reset), timeFont, TimeColor, Cell(width - TimeWidth + 1, TimeWidth - 1), end: false);
+        DrawFitted(g, ShortTitle(title), close ? closeFont : labelFont, valid ? own ?? LabelColor : LabelColor, Cell(0, LabelWidth - 3));
+        DrawFitted(g, valid ? $"{quota!.Remaining:0}%" : "—", close ? closeFont : percentFont, color, Cell(LabelWidth + bar + 3, PercentWidth - 3), end: false);
+        DrawFitted(g, ShortCountdown(quota?.Reset), close ? closeTimeFont : timeFont, TimeColor, Cell(width - TimeWidth + 1, TimeWidth - 1), end: false);
         DrawBar(g, valid ? quota : null, x + LabelWidth, y + (QuotaLine - fillH - 2) / 2, bar, fillH, color, kind, outdated, pro && own is null);
     }
 

@@ -11,7 +11,7 @@ internal sealed partial class MonitorForm
     private static readonly Color FoldedBackground = Color.FromArgb(28, 30, 46), FoldedLine = Color.FromArgb(68, 70, 92);
     private readonly Font office3dFont = new("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly Font foldedFont = new("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font foldedSmallFont = new("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font foldedSmallFont = new("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel), foldedCloseFont = new("Segoe UI", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private bool folded;
     private double foldedScale = 1, openScale = 1;
     internal bool Folded => folded;
@@ -79,7 +79,7 @@ internal sealed partial class MonitorForm
             if (vertical && cell.Y > FoldedEdge) g.DrawLine(divider, cell.X + 2, cell.Y, cell.Right - 2, cell.Y);
             if (!vertical && cell.X > FoldedEdge) g.DrawLine(divider, cell.X, cell.Y + 5, cell.X, cell.Bottom - 5);
         }
-        // Every service has a cell of the same size, as high as two bars need; three stand closer.
+        // Every service has a cell of the same size, as high as two bars need; three take the same height.
         const int bar = 21, line = bar + 3 + 27, area = 23;
         var rows = QuotaRows(source.Data);
         float left = cell.X + (cell.Width - line) / 2f, start = cell.Y + 44;
@@ -98,13 +98,13 @@ internal sealed partial class MonitorForm
         else for (int row = 0; row < Math.Max(1, rows.Count); row++)
         {
             bool close = rows.Count > 2;
-            float step = close ? area / 3f : 11;
+            float step = close ? 7.6f : 13;
             var quota = row < rows.Count ? rows[row].Quota : null;
             bool valid = quota is { Expired: false };
             var color = valid ? LimitColor(source, rows, row) ?? RemainingColor(quota!.Remaining, source.Kind) : Muted;
             float middle = start + (area - step * Math.Max(1, rows.Count)) / 2 + step * (row + .5f);
             DrawFoldedBar(g, left, middle, bar, close ? 4 : 5, valid ? quota!.Remaining : 0, color);
-            if (quota is not null) DrawFitted(g, valid ? $"{quota.Remaining:0}%" : "—", close ? foldedSmallFont : foldedFont, color, new RectangleF(left + bar + 3, middle - 7, line - bar, 14), end: false);
+            if (quota is not null) DrawFitted(g, valid ? $"{quota.Remaining:0}%" : "—", close ? foldedCloseFont : foldedFont, color, new RectangleF(left + bar + 3, middle - 7, line - bar, 14), end: false);
         }
         if (Troubled(source))
             DrawText(g, "!", labelFont, Color.FromArgb(255, 210, 135), new RectangleF(cell.Right - 14, cell.Y, 10, 14), true);

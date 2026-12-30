@@ -80,7 +80,7 @@ internal static class PremiumPaletteChecks
     private static Snapshot Data(string plan, bool codexPro = false) => new(null, null, DateTimeOffset.UtcNow, CodexPro: codexPro, PlanLabel: plan);
 
     private static readonly MethodInfo drawQuota = typeof(MonitorForm).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
-        .Single(method => method.Name == "DrawQuota" && method.GetParameters().Length == 10);
+        .Single(method => method.Name == "DrawQuota" && method.GetParameters().Length == 11);
 
     private static Bitmap Render(MonitorForm form, MonitorSettings settings, ServiceKind kind, bool premium, int remaining, bool effects, double time)
     {
@@ -89,7 +89,7 @@ internal static class PremiumPaletteChecks
         var bitmap = new Bitmap(320, 50);
         using var graphics = Graphics.FromImage(bitmap);
         graphics.Clear(Color.FromArgb(32, 38, 46));
-        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 309, premium, null });
+        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 309, premium, null, false });
         return bitmap;
     }
 
