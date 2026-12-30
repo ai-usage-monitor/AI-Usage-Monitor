@@ -8,7 +8,7 @@ namespace UsageMonitor;
 
 internal sealed partial class MonitorForm : Form
 {
-    private const int NameWidth = 58, ServiceWidth = NameWidth + QuotaWidth + 1;
+    private const int NameWidth = 58, ServiceWidth = NameWidth + QuotaWidth + 1, SingleWidth = ServiceWidth - 48;
     /// <summary>Room above a service, for its moving mark: the edge or the line above is not touched.</summary>
     internal const int TopRoom = 4;
     internal const int RowHeight = 42 + TopRoom;
@@ -77,7 +77,10 @@ internal sealed partial class MonitorForm : Form
     private int hoverPart = -1;
     private int EnabledCount => sources is null ? 2 : sources.Count(source => source.Enabled);
     private int ServiceAreaWidth => folded ? FoldedAreaWidth : sources is null ? ServiceWidth * 2 : EnabledCount == 0 ? 260 :
-        vertical ? ServiceWidth : EnabledCount * ServiceWidth;
+        vertical ? ServiceWidth : ActiveSources.Sum(PanelWidth);
+    /// <summary>One limit alone: its numbers stand above and below the bar, so the row is as full as with two, and narrower.</summary>
+    private static bool Single(UsageSource source) => source.Enabled && !source.Connecting && !source.NeedsCli && QuotaRows(source.Data).Count == 1;
+    private int PanelWidth(UsageSource source) => !vertical && Single(source) ? SingleWidth : ServiceWidth;
     private IEnumerable<(UsageSource Source, Rectangle Bounds)> Panels()
     {
         int x = 0, y = 0;
@@ -88,8 +91,9 @@ internal sealed partial class MonitorForm : Form
         }
         foreach (var s in ActiveSources)
         {
-            yield return (s, new Rectangle(x, y + TopRoom, ServiceWidth, RowHeight - TopRoom));
-            if (vertical) y += RowHeight; else x += ServiceWidth;
+            int width = PanelWidth(s);
+            yield return (s, new Rectangle(x, y + TopRoom, width, RowHeight - TopRoom));
+            if (vertical) y += RowHeight; else x += width;
         }
     }
     private int ToolsWidth => MenuWidth + (toolsExpanded ? ExpandedToolsWidth : 0);
@@ -216,7 +220,7 @@ internal sealed partial class MonitorForm : Form
                 {
                     var box = panel.Bounds;
                     if (panel.Source.Data is not { } data) continue;
-                    var (left, width) = data.ModelLimits.Count > 0 ? (NameWidth, QuotaWidth) : (NameWidth + LabelWidth, BarWidth); // two columns of bars
+                    var (left, width) = data.ModelLimits.Count > 0 || Single(panel.Source) ? (NameWidth, box.Width - NameWidth - 1) : (NameWidth + LabelWidth, BarWidth); // two columns of bars
                     Invalidate(Rectangle.Ceiling(new RectangleF((box.X + left) * sx, (box.Y - TopRoom) * sy, width * sx, RowHeight * sy)));
                 }
             }
@@ -1156,6 +1160,11 @@ internal sealed partial class MonitorForm : Form
             DrawModelQuotas(g, models, x + NameWidth, y, source.Kind, outdated);
             return;
         }
+        if (rows.Count == 1)
+        {
+            DrawSingle(g, rows[0].Quota, x + NameWidth, y, rows[0].Title, source.Kind, outdated, PanelWidth(source) - NameWidth - 1, pro, LimitColor(source, rows, 0));
+            return;
+        }
         // One line per limit, all alike. Three take the height of two, with smaller letters and thinner bars.
         bool close = rows.Count > 2;
         int step = close ? 9 : QuotaLine + 1, top = y + (RowHeight - TopRoom - step * (rows.Count - 1) - QuotaLine) / 2;
@@ -1293,6 +1302,19 @@ internal sealed partial class MonitorForm : Form
         DrawFitted(g, valid ? $"{quota!.Remaining:0}%" : "—", close ? closeFont : percentFont, color, Cell(LabelWidth + bar + 3, PercentWidth - 3), end: false);
         DrawFitted(g, ShortCountdown(quota?.Reset), close ? closeTimeFont : timeFont, TimeColor, Cell(width - TimeWidth + 1, TimeWidth - 1), end: false);
         DrawBar(g, valid ? quota : null, x + LabelWidth, y + (QuotaLine - fillH - 2) / 2, bar, fillH, color, kind, outdated, pro && own is null);
+    }
+
+    /// <summary>One limit alone: name and share left above the bar, the time below it.</summary>
+    private void DrawSingle(Graphics g, Quota quota, int x, int y, string title, ServiceKind kind, bool outdated, int width, bool pro, Color? own)
+    {
+        const int fillH = 5;
+        bool valid = !quota.Expired;
+        int left = x + 4, across = width - 10;
+        var color = valid ? own ?? RemainingColor(pro ? 100 : quota.Remaining, kind) : Muted;
+        DrawFitted(g, ShortTitle(title), labelFont, valid ? own ?? LabelColor : LabelColor, new RectangleF(left, y + 1, across / 2, 20), end: false);
+        DrawFitted(g, valid ? $"{quota.Remaining:0}%" : "—", percentFont, color, new RectangleF(left + across / 2, y + 1, across - across / 2, 20));
+        DrawBar(g, valid ? quota : null, left, y + 20, across, fillH, color, kind, outdated, pro && own is null);
+        DrawFitted(g, ShortCountdown(quota.Reset), timeFont, TimeColor, new RectangleF(left, y + 25, across, 20));
     }
 
     /// <summary>Antigravity in a panel as wide as the others: Gemini on the left, Claude·GPT on the right; five hours above the week.

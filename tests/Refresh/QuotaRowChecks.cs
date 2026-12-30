@@ -75,7 +75,7 @@ internal static class QuotaRowChecks
                 antigravity: antigravity, additionalClaude: [other], gemini: gemini) { Opacity = 0 };
             foreach (var (source, data) in new[] { (codex, states ? null : month), (sky, states ? null : max), (other, team), (antigravity, states ? null : groups), (gemini, states ? null : new Snapshot(Q(34, 2.6), Q(2, 143), now)) })
                 typeof(UsageSource).GetProperty("Data")!.SetValue(source, data);
-            check(form.DesignSize == new Size(193 * 5 + 52, MonitorForm.RowHeight), "서비스 칸은 한도 수와 관계없이 같은 폭");
+            check(form.DesignSize == new Size(193 * 5 - (states ? 0 : 48) + 52, MonitorForm.RowHeight), "서비스 칸은 같은 폭, 한도가 하나뿐인 칸만 좁음");
             foreach (bool vertical in new[] { false, true })
             {
                 if (vertical) form.ToggleLayout();

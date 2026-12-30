@@ -11,6 +11,7 @@ internal sealed partial class MonitorForm
     private static readonly Color FoldedBackground = Color.FromArgb(28, 30, 46), FoldedLine = Color.FromArgb(68, 70, 92);
     private readonly Font office3dFont = new("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly Font foldedFont = new("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font foldedLargeFont = new("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly Font foldedSmallFont = new("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel), foldedCloseFont = new("Segoe UI", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private bool folded;
     private double foldedScale = 1, openScale = 1;
@@ -94,6 +95,15 @@ internal sealed partial class MonitorForm
                 DrawFitted(g, valid ? $"{limit.Quota.Remaining:0}%" : "—", foldedSmallFont, color, new RectangleF(x, y - 2, half + 3, 12), end: false);
                 DrawFoldedBar(g, x, y + 9.5f, (int)half, 1, valid ? limit.Quota.Remaining : 0, color);
             }
+        }
+        else if (rows.Count == 1) // one alone: a large share above a bar as wide as the cell
+        {
+            const int wide = 46;
+            var quota = rows[0].Quota;
+            bool valid = !quota.Expired;
+            var color = valid ? LimitColor(source, rows, 0) ?? RemainingColor(quota.Remaining, source.Kind) : Muted;
+            DrawText(g, valid ? $"{quota.Remaining:0}%" : "—", foldedLargeFont, color, new RectangleF(cell.X, start - 2, cell.Width, 17), true);
+            DrawFoldedBar(g, cell.X + (cell.Width - wide) / 2f, start + 19, wide, 5, valid ? quota.Remaining : 0, color);
         }
         else for (int row = 0; row < Math.Max(1, rows.Count); row++)
         {
