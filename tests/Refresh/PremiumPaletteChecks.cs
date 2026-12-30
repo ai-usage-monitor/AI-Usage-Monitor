@@ -75,12 +75,12 @@ internal static class PremiumPaletteChecks
     }
 
     // The bar of a 309 px line, inside its outline: long enough to compare colours pixel by pixel.
-    private const int Left = 25, Bar = 198;
+    private const int Left = 21, Bar = 215;
 
     private static Snapshot Data(string plan, bool codexPro = false) => new(null, null, DateTimeOffset.UtcNow, CodexPro: codexPro, PlanLabel: plan);
 
     private static readonly MethodInfo drawQuota = typeof(MonitorForm).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
-        .Single(method => method.Name == "DrawQuota" && method.GetParameters().Length == 11);
+        .Single(method => method.Name == "DrawQuota" && method.GetParameters().Length == 10);
 
     private static Bitmap Render(MonitorForm form, MonitorSettings settings, ServiceKind kind, bool premium, int remaining, bool effects, double time)
     {
@@ -89,7 +89,7 @@ internal static class PremiumPaletteChecks
         var bitmap = new Bitmap(320, 50);
         using var graphics = Graphics.FromImage(bitmap);
         graphics.Clear(Color.FromArgb(32, 38, 46));
-        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 309, premium, false, false });
+        drawQuota.Invoke(form, new object?[] { graphics, new Quota(100 - remaining, null), 0, 0, "잔량", kind, false, 309, premium, null });
         return bitmap;
     }
 
@@ -101,7 +101,7 @@ internal static class PremiumPaletteChecks
         foreach (double phase in new[] { 0d, .4, .8, 1.2, 1.6, 2 })
         {
             using var animated = Render(form, settings, kind, premium, 100, true, phase);
-            for (int y = 6; y <= 11; y++)
+            for (int y = 6; y <= 8; y++)
                 for (int x = Left + 2; x < Left + Bar - 1; x++)
                 {
                     Color a = baseline.GetPixel(x, y), b = animated.GetPixel(x, y);

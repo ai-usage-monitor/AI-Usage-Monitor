@@ -7,6 +7,31 @@ internal static class Program
 {
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
+    /// <summary>Ends this program's copies that run from another file. false when there is none: the running one is this very file.</summary>
+    private static bool ReplaceOtherCopies()
+    {
+        bool replaced = false;
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        foreach (var other in System.Diagnostics.Process.GetProcessesByName(self.ProcessName))
+            using (other)
+                try
+                {
+                    if (other.Id == self.Id || other.SessionId != self.SessionId || other.MainModule?.FileName is not { } file ||
+                        string.Equals(Path.GetFullPath(file), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    // Asked first, so that it keeps its settings and takes its tray picture along.
+                    if (!other.CloseMainWindow() || !other.WaitForExit(3000)) other.Kill();
+                    replaced |= other.WaitForExit(3000);
+                }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+        return replaced;
+    }
+
+    private static bool Acquire(Mutex instance)
+    {
+        try { return instance.WaitOne(3000); }
+        catch (AbandonedMutexException) { return true; } // it was ended: ours now
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -27,12 +52,14 @@ internal static class Program
         var claude = claudes[0];
         using var antigravity = new UsageSource(ServiceKind.Antigravity);
         using var gemini = new UsageSource(ServiceKind.Gemini);
-        // --from-3d: 3D 사무실 앱이 '바로 줄이기'로 실행할 때 붙는 인자. 별도 동작 없이 일반 실행과 같다.
+        // --from-3d: 3D 사무실 앱이 '바로 줄이기'로 실행할 때 붙는 인자. --services=...가 함께 오면 3D에서 켠 서비스를 그대로 따른다.
         bool watchTest = args.Length == 2 && args[0] == "--watch-test";
         // Checks (--verify, --watch-test) stay Korean; a normal start follows the language file shared with the 3D office.
         if (!watchTest) Lang.Load(Lang.Follow = Lang.FilePath);
         string mutexName = watchTest ? "Local\\AiUsageMonitorAppVerification" : "Local\\AiUsageMonitorApp";
         using var instance = new Mutex(true, mutexName, out bool first);
+        // The 3D office opens the copy it brings; another copy still running (an older separate one) would only show itself again.
+        if (!first && args.Contains("--from-3d") && ReplaceOtherCopies()) first = Acquire(instance);
         if (!first)
         {
             // 이미 떠 있으면(트레이 포함) 기존 창을 복원하고 앞으로 가져오도록 알린다.
@@ -41,6 +68,7 @@ internal static class Program
             return;
         }
         using var showSignal = watchTest ? null : new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
+        if (!watchTest) MonitorSettings.FollowOffice(args);
         using var form = new MonitorForm(codex, claude, settings: args.Length == 2 && args[0] == "--watch-test" ? new MonitorSettings() : null, antigravity: antigravity, gemini: gemini,
             additionalClaude: claudes.Skip(1).ToArray());
         if (args.Length == 2 && args[0] == "--watch-test")
@@ -199,7 +227,7 @@ internal static class Program
         form.Show();
         Application.DoEvents();
         var window = form.Handle;
-        Assert(!form.ToolsExpanded && form.DesignSize == new Size(610, MonitorForm.RowHeight), "기본 화면은 버튼 목록을 접은 가로 한 줄");
+        Assert(!form.ToolsExpanded && form.DesignSize == new Size(438, MonitorForm.RowHeight), "기본 화면은 버튼 목록을 접은 가로 한 줄");
         form.ToggleTools();
         Assert((GetWindowLong(window, -20) & 0x40000) == 0, "실제 창의 작업표시줄 표시 스타일 비활성화");
         void Capture(string name)
@@ -238,7 +266,7 @@ internal static class Program
                 Marshal.StructureToPtr(new MonitorForm.NativeRect(new Rectangle(areaNow.Left - 100, areaNow.Top - 100, 900, 400)), pointer, false);
                 MonitorForm.SendMessage(window, 0x214, (IntPtr)edge, pointer);
                 var resized = Marshal.PtrToStructure<MonitorForm.NativeRect>(pointer).Rectangle;
-                if (!MonitorForm.WithinDesktop(resized) || Math.Abs(resized.Height - resized.Width * (double)MonitorForm.RowHeight / 704) > 1)
+                if (!MonitorForm.WithinDesktop(resized) || Math.Abs(resized.Height - resized.Width * (double)MonitorForm.RowHeight / 532) > 1)
                     throw new InvalidOperationException("테두리 크기 조절 검증 실패");
             }
             tests.Add("Windows의 8방향 테두리 크기 조절 메시지: 비율·경계 유지");
@@ -277,17 +305,17 @@ internal static class Program
         Assert(form.OrangeHeight == orangeBefore, "크게 확대한 뒤 − 버튼으로 원래 크기 복원");
         form.ClientSize = new Size(10000, 10000);
         Assert(form.ClientSize == form.Size && MonitorForm.WithinDesktop(form.Bounds), "화면보다 크게 요청해도 실제 창과 그리기 영역이 일치하여 버튼이 잘리지 않음");
-        form.ClientSize = new Size(704, MonitorForm.RowHeight);
+        form.ClientSize = new Size(532, MonitorForm.RowHeight);
         form.PreviewOrange(0.15, 0.2);
         Capture("미리보기.png");
-        form.ClientSize = new Size(563, (int)Math.Round(MonitorForm.RowHeight * .8));
+        form.ClientSize = new Size(426, (int)Math.Round(MonitorForm.RowHeight * .8));
         ClickButton(1);
-        Assert(form.DesignSize == new Size(414, MonitorForm.RowHeight * 2) && form.ClientSize == new Size(331, (int)Math.Round(MonitorForm.RowHeight * 1.6)), "전환 버튼 클릭으로 배율을 유지한 Codex·Claude 두 줄 배치");
+        Assert(form.DesignSize == new Size(339, MonitorForm.RowHeight * 2) && form.ClientSize == new Size(271, (int)Math.Round(MonitorForm.RowHeight * 1.6)), "전환 버튼 클릭으로 배율을 유지한 Codex·Claude 두 줄 배치");
         Capture("세로 축소.png");
         ClickButton(1);
-        Assert(form.DesignSize == new Size(704, MonitorForm.RowHeight) && form.ClientSize == new Size(563, (int)Math.Round(MonitorForm.RowHeight * .8)), "전환 버튼 재클릭으로 배율을 유지한 가로 배치 복원");
+        Assert(form.DesignSize == new Size(532, MonitorForm.RowHeight) && form.ClientSize == new Size(426, (int)Math.Round(MonitorForm.RowHeight * .8)), "전환 버튼 재클릭으로 배율을 유지한 가로 배치 복원");
         Capture("가로 축소.png");
-        form.ClientSize = new Size(704, MonitorForm.RowHeight);
+        form.ClientSize = new Size(532, MonitorForm.RowHeight);
         ClickButton(1);
         Capture("세로 미리보기.png");
         for (int selection = 0; selection < OrangeWalker.Characters.Length; selection++)

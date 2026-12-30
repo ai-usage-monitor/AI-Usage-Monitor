@@ -64,6 +64,10 @@ internal static class Lang
         ["5시간"] = "5-hour",
         ["주간"] = "Weekly",
         ["월간"] = "Monthly",
+        ["Gemini 5시간"] = "Gemini 5 hours",
+        ["Gemini 주간"] = "Gemini weekly",
+        ["Claude·GPT 5시간"] = "Claude·GPT 5 hours",
+        ["Claude·GPT 주간"] = "Claude·GPT weekly",
         ["팀"] = "Team",
         ["개인"] = "Personal"
     };

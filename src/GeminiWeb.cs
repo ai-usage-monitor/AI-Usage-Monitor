@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -26,7 +27,7 @@ internal sealed class GeminiWeb(string? root = null)
     internal static TimeSpan Every(TimeSpan unchanged, bool gone) => TimeSpan.FromMinutes(gone && unchanged >= TimeSpan.FromMinutes(5) ? 5 : 1);
     private const string UsageUrl = "https://gemini.google.com/usage?hl=ko"; // one language for the words below
     private static readonly TimeSpan Load = TimeSpan.FromSeconds(25);
-    private static readonly string[] Base = ["--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-mode", "--disable-features=msImplicitSignin"];
+    private static readonly string[] Base = ["--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-mode", "--disable-features=msImplicitSignin", "--edge-skip-compat-layer-relaunch"];
     private static readonly string[] Hidden = ["--headless=new", "--remote-debugging-port=0", "--disable-extensions", "--disable-component-update", "--mute-audio", "--blink-settings=imagesEnabled=false", "--window-size=900,900"];
     private static readonly HttpClient Local = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(5) }; // 127.0.0.1 only
 
@@ -40,7 +41,7 @@ internal sealed class GeminiWeb(string? root = null)
     private bool SignedInOnce => File.Exists(Path.Combine(Profile, "Local State"));
 
     /// <summary>Hidden browser and page text; replaced in the checks.</summary>
-    internal Func<string, CancellationToken, Task<(string Text, bool SignedOut)>>? Page { get; init; }
+    internal Func<string, CancellationToken, Task<(string Text, bool SignedOut, string? Account)>>? Page { get; init; }
 
     // ---------- which browser ----------
 
@@ -143,14 +144,30 @@ internal sealed class GeminiWeb(string? root = null)
             return used.Length == 1 && used[0] <= 100 ? new Quota(used[0], ResetTime(own, now)) : null;
         }
         Quota? current = Part(start, week), weekly = Part(week, start);
-        // The page names no plan, but offers the next one: offered AI Plus, the account has none. What a paid account sees is not known.
-        bool free = text.Contains("AI Plus(으)로", StringComparison.Ordinal) && Regex.IsMatch(text, @"^\s*업그레이드\s*$", RegexOptions.Multiline);
-        return current is null && weekly is null ? null : new Snapshot(current, weekly, now, PlanLabel: free ? "Free" : null);
+        return current is null && weekly is null ? null : new Snapshot(current, weekly, now, PlanLabel: Plan(text));
     }
+
+    private static readonly string[] Plans = ["Free", "Plus", "Pro", "Ultra"];
+
+    /// <summary>A paid account has its badge on the page (PRO, a line of its own; two different ones: not guessed). Without one, being offered AI Plus means no plan.</summary>
+    internal static string? Plan(string text)
+    {
+        var badges = Regex.Matches(text, @"^[ \t]*(PRO|PLUS|ULTRA)[ \t\r]*$", RegexOptions.Multiline).Select(match => match.Groups[1].Value).Distinct().ToArray();
+        if (badges.Length > 0) return badges.Length == 1 ? badges[0][..1] + badges[0][1..].ToLowerInvariant() : null;
+        return text.Contains("AI Plus(으)로", StringComparison.Ordinal) && Regex.IsMatch(text, @"^\s*업그레이드\s*$", RegexOptions.Multiline) ? "Free" : null;
+    }
+
+    /// <summary>The same hash as the Antigravity CLI's account (UsageCli), so the two can be compared; the address is not kept.</summary>
+    internal static string? AccountHash(string? address) => address is not null && Regex.IsMatch(address, @"^[^\s<>()]+@[^\s<>()]+$")
+        ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("agy:" + address.ToLowerInvariant()))).ToLowerInvariant() : null;
+
+    /// <summary>The Google AI plan belongs to the account: what the Gemini page said for this same account within a week, else null.</summary>
+    internal string? PlanOf(string account, DateTimeOffset now) =>
+        Saved(now, TimeSpan.FromDays(7)) is { Account: { } saved } last && saved.Equals(account, StringComparison.OrdinalIgnoreCase) ? last.Data.PlanLabel : null;
 
     // ---------- the last numbers, shared with the 3D office ----------
 
-    internal (Snapshot Data, DateTimeOffset Changed)? Saved(DateTimeOffset now, TimeSpan fresh)
+    internal (Snapshot Data, DateTimeOffset Changed, string? Account)? Saved(DateTimeOffset now, TimeSpan fresh)
     {
         try
         {
@@ -169,17 +186,17 @@ internal sealed class GeminiWeb(string? root = null)
             Quota? current = Read("5h"), weekly = Read("week");
             if (current is null && weekly is null) return null;
             var changed = UsageParser.Property(json.RootElement, "changed").TryGetInt64Safe(out long mark) && mark <= milliseconds ? DateTimeOffset.FromUnixTimeMilliseconds(mark) : at;
-            bool free = UsageParser.Property(json.RootElement, "plan") is { ValueKind: JsonValueKind.String } plan && plan.GetString() == "Free";
-            return (new Snapshot(current, weekly, at, PlanLabel: free ? "Free" : null), changed);
+            string? Words(string name) => UsageParser.Property(json.RootElement, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+            return (new Snapshot(current, weekly, at, PlanLabel: Plans.FirstOrDefault(plan => plan == Words("plan"))), changed, Words("account"));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentOutOfRangeException) { return null; }
     }
 
-    private void Save(Snapshot data, DateTimeOffset changed)
+    private void Save(Snapshot data, DateTimeOffset changed, string? account)
     {
         var windows = new[] { ("5h", data.FiveHour), ("week", data.Weekly) }.Where(window => window.Item2 is not null)
             .Select(window => new { kind = window.Item1, used = window.Item2!.Used, resetsAt = window.Item2.Reset?.ToUnixTimeMilliseconds() });
-        try { File.WriteAllText(Numbers, JsonSerializer.Serialize(new { at = data.Retrieved.ToUnixTimeMilliseconds(), changed = changed.ToUnixTimeMilliseconds(), plan = data.PlanLabel, windows })); }
+        try { File.WriteAllText(Numbers, JsonSerializer.Serialize(new { at = data.Retrieved.ToUnixTimeMilliseconds(), changed = changed.ToUnixTimeMilliseconds(), plan = data.PlanLabel, account, windows })); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
@@ -204,7 +221,7 @@ internal sealed class GeminiWeb(string? root = null)
             var soon = TimeSpan.FromSeconds(15);
             return Saved(now, TimeSpan.FromMinutes(30)) is { } last ? (last.Data, now + soon) : throw new UsageCliException("확인 중") { Retry = soon };
         }
-        var (text, signedOut) = await (Page ?? ReadPageAsync)(browser, cancellation);
+        var (text, signedOut, account) = await (Page ?? ReadPageAsync)(browser, cancellation);
         cancellation.ThrowIfCancellationRequested();
         now = DateTimeOffset.UtcNow;
         if (Parse(text, now) is not { } data)
@@ -214,7 +231,9 @@ internal sealed class GeminiWeb(string? root = null)
             throw SignIn();
         }
         var changed = before is { } old && old.Data.FiveHour?.Used == data.FiveHour?.Used && old.Data.Weekly?.Used == data.Weekly?.Used ? old.Changed : now;
-        Save(data, changed);
+        // The badge can come later than the numbers: the same account keeps its plan.
+        if (data.PlanLabel is null && account is not null && before?.Account == account) data = data with { PlanLabel = before?.Data.PlanLabel };
+        Save(data, changed, account);
         return (data, now + Every(now - changed, UserIdle.Gone));
     }
 
@@ -228,13 +247,20 @@ internal sealed class GeminiWeb(string? root = null)
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private async Task<(string Text, bool SignedOut)> ReadPageAsync(string browser, CancellationToken cancellation)
+    // The page's visible text and the address on the account button (hashed at once), "" unless there is one.
+    private const string PageQuestion = """
+        [location.host, document.body?.innerText ?? "", [...new Set([...document.querySelectorAll('a[href*="accounts.google.com"][aria-label*="@"]')].map((e) => (e.getAttribute("aria-label").match(/[^\s()<>:,]+@[^\s()<>:,]+/) ?? [""])[0]))].join(" ")]
+        """;
+
+    private async Task<(string Text, bool SignedOut, string? Account)> ReadPageAsync(string browser, CancellationToken cancellation)
     {
         string portFile = Path.Combine(Profile, "DevToolsActivePort");
         File.Delete(portFile);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         limit.CancelAfter(Load);
         var info = new ProcessStartInfo(browser) { UseShellExecute = false, CreateNoWindow = true };
+        // Started from Explorer or with Windows, this app carries this mark; Edge then starts itself again and the one started here ends at once.
+        info.Environment.Remove("__COMPAT_LAYER");
         foreach (string argument in (string[])[.. Hidden, "--user-data-dir=" + Profile, .. Base, UsageUrl]) info.ArgumentList.Add(argument);
         using var process = new Process { StartInfo = info };
         try { process.Start(); }
@@ -264,20 +290,21 @@ internal sealed class GeminiWeb(string? root = null)
             });
             await socket.ConnectAsync(new Uri(address), limit.Token);
             string host = "", text = "";
+            string? account = null;
             try
             {
                 for (int id = 1; ; id++)
                 {
-                    using var answer = await SendAsync(socket, id, "Runtime.evaluate", new { expression = "[location.host, document.body?.innerText ?? \"\"]", returnByValue = true }, limit.Token);
+                    using var answer = await SendAsync(socket, id, "Runtime.evaluate", new { expression = PageQuestion, returnByValue = true }, limit.Token);
                     var value = UsageParser.Property(UsageParser.Property(UsageParser.Property(answer.RootElement, "result"), "result"), "value");
-                    if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 2) { host = value[0].GetString() ?? ""; text = value[1].GetString() ?? ""; }
-                    if (host == "accounts.google.com") return (text, true);
-                    if (Parse(text, DateTimeOffset.UtcNow) is { FiveHour: not null, Weekly: not null }) return (text, false);
+                    if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 3) { host = value[0].GetString() ?? ""; text = value[1].GetString() ?? ""; account = AccountHash(value[2].GetString()); }
+                    if (host == "accounts.google.com") return (text, true, null);
+                    if (Parse(text, DateTimeOffset.UtcNow) is { FiveHour: not null, Weekly: not null }) return (text, false, account);
                     await Task.Delay(400, limit.Token);
                 }
             }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && text.Length > 0)
-            { return (text, Regex.IsMatch(text, @"^\s*로그인\s*$", RegexOptions.Multiline)); }
+            { return (text, Regex.IsMatch(text, @"^\s*로그인\s*$", RegexOptions.Multiline), account); }
         }
         catch (Exception error) when (error is WebSocketException || error is OperationCanceledException && !cancellation.IsCancellationRequested)
         { throw new UsageCliException("화면을 읽지 못함") { Retry = Later }; }

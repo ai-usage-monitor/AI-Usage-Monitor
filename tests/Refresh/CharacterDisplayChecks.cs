@@ -256,7 +256,7 @@ internal static class CharacterDisplayChecks
         form.CreateTray();
         var menu = (ContextMenuStrip)typeof(MonitorForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
         menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text is string text && text.StartsWith(codex.Name)).PerformClick();
-        check(codex.Enabled && settings.CodexEnabled && form.Width > collapsed.Width,
+        check(codex.Enabled && settings.CodexEnabled && form.Width != collapsed.Width,
             "모든 AI 비활성 뒤에도 설정 메뉴에서 Codex를 다시 켜고 서비스 패널 복원");
         form.Close();
     }

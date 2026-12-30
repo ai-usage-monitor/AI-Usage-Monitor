@@ -13,6 +13,8 @@ internal sealed class MonitorSettings
     /// <summary>Not the old GeminiEnabled: that one belonged to another way of asking.</summary>
     public bool GeminiWebEnabled { get; set; }
     public bool VisualEffects { get; set; } = true;
+    /// <summary>Only the marks and their bars, as the 3D office's folded bar. null: not chosen yet, a normal start is folded.</summary>
+    public bool? Folded { get; set; }
     public CharacterDisplay CharacterDisplay { get; set; } = CharacterDisplay.Inside;
     public CharacterDisplay CharacterDesktopMovement { get; set; } = CharacterDisplay.FreeRoam;
     public double CharacterTrackDistance { get; set; }
@@ -43,6 +45,18 @@ internal sealed class MonitorSettings
     {
         if (enabled is { } value) (ClaudeAccounts ??= new())[key] = value;
         else ClaudeAccounts?.Remove(key);
+    }
+    /// <summary>--services=claude,antigravity from the 3D office: exactly these are read, as there. Kept in the settings file.</summary>
+    internal static void FollowOffice(string[] args, string? path = null)
+    {
+        const string prefix = "--services=";
+        if (args.FirstOrDefault(arg => arg.StartsWith(prefix, StringComparison.Ordinal)) is not { } list) return;
+        var names = list[prefix.Length..].Split(',');
+        var settings = Load(path);
+        var changed = Enum.GetValues<ServiceKind>().Where(kind => settings.IsEnabled(kind) != names.Contains(kind.ToString().ToLowerInvariant())).ToArray();
+        if (changed.Length == 0) return;
+        foreach (var kind in changed) settings.SetEnabled(kind, !settings.IsEnabled(kind));
+        try { settings.Save(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
     internal bool IsEnabled(UsageSource source) =>
         source.Claude && source.AccountKey is { } key ? IsClaudeAccountEnabled(key) : IsEnabled(source.Kind);

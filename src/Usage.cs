@@ -12,12 +12,21 @@ internal sealed record Quota(double Used, DateTimeOffset? Reset)
 /// <summary>Model-scoped weekly limit (e.g. Fable) from the Claude usage response's <c>limits</c> array.</summary>
 internal sealed record ScopedQuota(string Label, Quota Quota);
 
+/// <summary>One of Antigravity's limits: a model group (Gemini, or Claude and GPT) over five hours or a week.</summary>
+internal sealed record ModelQuota(bool Gemini, bool Weekly, Quota Quota)
+{
+    /// <summary>The stored Korean name, as every limit label.</summary>
+    public string Title => (Gemini ? "Gemini " : "Claude·GPT ") + (Weekly ? "주간" : "5시간");
+}
+
 internal enum ServiceKind { Codex, Claude, Antigravity, Gemini }
 
 internal sealed record Snapshot(Quota? FiveHour, Quota? Weekly, DateTimeOffset Retrieved,
     string? PrimaryLabel = null, string? SecondaryLabel = null, bool CodexPro = false, string? PlanLabel = null,
-    IReadOnlyList<ScopedQuota>? Scoped = null)
+    IReadOnlyList<ScopedQuota>? Scoped = null, IReadOnlyList<ModelQuota>? Models = null)
 {
+    /// <summary>Antigravity only, in the order shown: Gemini 5 hours, weekly, then Claude·GPT.</summary>
+    public IReadOnlyList<ModelQuota> ModelLimits => Models ?? [];
     public IReadOnlyList<ScopedQuota> ScopedWeekly => Scoped ?? [];
 }
 
@@ -145,14 +154,14 @@ internal static class UsageParser
     }
 
     /// <summary>
-    /// The answer of <c>agy usage --json</c>: groups of models with a weekly and maybe a five-hour limit; per group the lowest share
-    /// left counts (same as the 3D office). Both groups: two gauges. One group: only the second one, like a lone weekly limit.
+    /// The answer of <c>agy usage --json</c>: two groups of models, each with a five-hour and a weekly limit. Every limit it tells is
+    /// kept apart; one that is missing, disabled or of another length is left out.
     /// </summary>
     internal static Snapshot Antigravity(JsonElement root, DateTimeOffset timestamp)
     {
         var groups = Property(Property(Property(root, "command"), "data"), "groups");
         if (groups.ValueKind != JsonValueKind.Array) groups = Property(root, "groups");
-        Quota? gemini = null, other = null;
+        var found = new List<ModelQuota>();
         foreach (var group in groups.ValueKind == JsonValueKind.Array ? groups.EnumerateArray().ToArray() : [])
         {
             var limits = Property(group, "buckets");
@@ -165,18 +174,20 @@ internal static class UsageParser
                 var left = Property(limit, "remaining_fraction");
                 if (Property(limit, "disabled").ValueKind == JsonValueKind.True || left.ValueKind != JsonValueKind.Number ||
                     !left.TryGetDouble(out double share) || !(share >= 0 && share <= 1)) continue;
+                string window = (Text(limit, "window") ?? Text(limit, "id") ?? "").ToLowerInvariant();
+                bool weekly = window.EndsWith("weekly");
+                if (!weekly && !window.EndsWith("5h")) continue;
                 // "0001-01-01" stands for no reset time.
                 DateTimeOffset? reset = DateTimeOffset.TryParse(Text(limit, "reset_time"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) &&
                     date.Year > 1970 ? date : null;
                 var quota = new Quota(Math.Round((1 - share) * 100, 2), reset);
-                if (isGemini) { if (gemini is null || quota.Used > gemini.Used) gemini = quota; }
-                else if (other is null || quota.Used > other.Used) other = quota;
+                // The same limit twice: the lower share left counts.
+                int same = found.FindIndex(item => item.Gemini == isGemini && item.Weekly == weekly);
+                if (same < 0) found.Add(new ModelQuota(isGemini, weekly, quota));
+                else if (quota.Used > found[same].Quota.Used) found[same] = found[same] with { Quota = quota };
             }
         }
-        const string geminiName = "Gemini", otherName = "Claude·GPT";
-        return gemini is not null && other is not null
-            ? new Snapshot(gemini, other, timestamp, geminiName, otherName)
-            : new Snapshot(null, gemini ?? other, timestamp, SecondaryLabel: gemini is not null ? geminiName : otherName);
+        return new Snapshot(null, null, timestamp, Models: found.OrderBy(item => !item.Gemini).ThenBy(item => item.Weekly).ToArray());
     }
 
     private static string? Text(JsonElement item, string name)
@@ -218,6 +229,8 @@ internal sealed class UsageSource : IDisposable
     public bool Claude => Kind == ServiceKind.Claude;
     public bool Antigravity => Kind == ServiceKind.Antigravity;
     public bool Gemini => Kind == ServiceKind.Gemini;
+    /// <summary>The Google AI plan of an Antigravity account, as the Gemini page last said.</summary>
+    internal Func<string, string?> AccountPlan { get; init; } = account => GeminiWeb.Shared.PlanOf(account, DateTimeOffset.UtcNow);
     internal Func<bool, CancellationToken, Task<(Snapshot Data, DateTimeOffset Next)>> GeminiUsage { get; init; } = GeminiWeb.Shared.ReadAsync;
     public string Name => Kind.ToString();
     /// <summary>Set only when several Claude accounts are shown; null keeps the single-account look.</summary>
@@ -456,8 +469,8 @@ internal sealed class UsageSource : IDisposable
         identity = account;
         using var json = JsonDocument.Parse(usage);
         var snapshot = UsageParser.Antigravity(json.RootElement, DateTimeOffset.UtcNow);
-        if (snapshot.Weekly is null) throw new UsageCliException("한도 정보 없음");
-        Data = snapshot;
+        if (snapshot.ModelLimits.Count == 0) throw new UsageCliException("한도 정보 없음");
+        Data = snapshot with { PlanLabel = AccountPlan(account) }; // the CLI names no plan
     }
 
     // Folders a new installation has not made yet: tried again before each question.

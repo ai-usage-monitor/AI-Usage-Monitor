@@ -8,12 +8,12 @@ namespace UsageMonitor;
 
 internal sealed partial class MonitorForm : Form
 {
-    private const int ServiceWidth = 290;
+    private const int NameWidth = 58, ServiceWidth = NameWidth + QuotaWidth + 1;
     /// <summary>Room above a service, for its moving mark: the edge or the line above is not touched.</summary>
     internal const int TopRoom = 4;
-    internal const int RowHeight = 50 + TopRoom;
+    internal const int RowHeight = 42 + TopRoom;
     private const int ExpandedToolsWidth = 94;
-    private const int MenuWidth = 30;
+    private const int MenuWidth = 52;
     private static readonly Color Background = Color.FromArgb(32, 38, 46);
     private static readonly Color LabelColor = Color.FromArgb(220, 228, 236);
     private static readonly Color TimeColor = Color.FromArgb(207, 217, 228);
@@ -58,8 +58,8 @@ internal sealed partial class MonitorForm : Form
     private readonly ColorMatrix fadeMatrix = new();
     private readonly PointF[] corners = new PointF[3];
     private double EffectTime => orangeTime;
-    private readonly Font planFont = new("Segoe UI", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font accountFont = new("맑은 고딕", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font planFont = new("Segoe UI", 9f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font accountFont = new("맑은 고딕", 9f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly ToolTip tooltip = new() { AutoPopDelay = 20000, InitialDelay = 300, ReshowDelay = 100 };
     // 픽셀 글꼴과 단일 배율로 모든 요소를 함께 확대·축소합니다.
     private readonly Font labelFont = new("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -76,11 +76,16 @@ internal sealed partial class MonitorForm : Form
     private Size displayedDesign;
     private int hoverPart = -1;
     private int EnabledCount => sources is null ? 2 : sources.Count(source => source.Enabled);
-    private int ServiceAreaWidth => sources is null ? ServiceWidth * 2 : EnabledCount == 0 ? 260 :
+    private int ServiceAreaWidth => folded ? FoldedAreaWidth : sources is null ? ServiceWidth * 2 : EnabledCount == 0 ? 260 :
         vertical ? ServiceWidth : EnabledCount * ServiceWidth;
     private IEnumerable<(UsageSource Source, Rectangle Bounds)> Panels()
     {
         int x = 0, y = 0;
+        if (folded)
+        {
+            foreach (var cell in FoldedCells()) yield return cell;
+            yield break;
+        }
         foreach (var s in ActiveSources)
         {
             yield return (s, new Rectangle(x, y + TopRoom, ServiceWidth, RowHeight - TopRoom));
@@ -89,10 +94,11 @@ internal sealed partial class MonitorForm : Form
     }
     private int ToolsWidth => MenuWidth + (toolsExpanded ? ExpandedToolsWidth : 0);
     internal bool ToolsExpanded => toolsExpanded;
-    internal Size DesignSize => new(ServiceAreaWidth + ToolsWidth, RowHeight * (vertical ? Math.Max(1, EnabledCount) : 1));
+    internal Size DesignSize => folded ? FoldedSize : new(ServiceAreaWidth + ToolsWidth, RowHeight * (vertical ? Math.Max(1, EnabledCount) : 1));
     private IEnumerable<UsageSource> ActiveSources
     {
-        get { return sources.Where(source => source.Enabled); }
+        // The 3D office's order.
+        get { return sources.Where(source => source.Enabled).OrderBy(source => source.Kind switch { ServiceKind.Claude => 0, ServiceKind.Codex => 1, ServiceKind.Gemini => 2, _ => 3 }); }
     }
     internal int OrangeFrame => orange.FrameAt(characterAnimationTime);
     internal int OrangeAngle => (int)orange.PoseAt(orangeDistance, DesignSize).Angle;
@@ -134,6 +140,7 @@ internal sealed partial class MonitorForm : Form
         updateNotice = notice ?? (live ? UpdateNoticeStore.LoadForCurrentVersion(AppUpdater.CurrentVersion, noticeDirectory) : null);
         foreach (var source in sources) source.SetEnabled(this.settings.IsEnabled(source));
         liveAnimation = live;
+        folded = this.settings.Folded ?? live;
         SetTitles();
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
@@ -142,9 +149,11 @@ internal sealed partial class MonitorForm : Form
         if (this.settings.CharacterDisplay == CharacterDisplay.Both) this.settings.CharacterDisplay = CharacterDisplay.Inside;
         orangeDistance = this.settings.CharacterTrackDistance * orange.Perimeter(DesignSize);
         trackReverse = this.settings.CharacterFacingLeft;
-        ClientSize = displayedDesign;
+        // Folded as big as in the 3D office, which follows the screen's scale.
+        if (live) foldedScale = DeviceDpi / 96.0;
+        ClientSize = folded ? new Size((int)Math.Round(displayedDesign.Width * foldedScale), (int)Math.Round(displayedDesign.Height * foldedScale)) : displayedDesign;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Background;
+        BackColor = folded ? FoldedBackground : Background;
         DoubleBuffered = true;
         ShowInTaskbar = false;
         TopMost = true;
@@ -189,7 +198,7 @@ internal sealed partial class MonitorForm : Form
             float sx = ClientSize.Width / (float)DesignSize.Width, sy = ClientSize.Height / (float)DesignSize.Height;
             var region = Rectangle.Ceiling(new RectangleF(damage.X * sx, damage.Y * sy, damage.Width * sx, damage.Height * sy));
             region.Inflate(2, 2);
-            if (this.settings.CharacterDisplay.HasFlag(CharacterDisplay.Inside)) Invalidate(region);
+            if (CharacterInside) Invalidate(region);
             if (BlinkingNoticeButton is var noticeButton && noticeButton >= 0)
             {
                 var box = ButtonBounds(noticeButton);
@@ -201,13 +210,14 @@ internal sealed partial class MonitorForm : Form
                 Invalidate(Rectangle.Ceiling(new RectangleF(box.X * sx, box.Y * sy, box.Width * sx, box.Height * sy)));
             }
             AnimateMarks();
-            if (this.settings.VisualEffects)
+            if (this.settings.VisualEffects && !folded) // the folded bars stand still, as in the 3D office
             {
                 foreach (var panel in Panels())
                 {
                     var box = panel.Bounds;
-                    if (panel.Source.Data is not null)
-                        Invalidate(Rectangle.Ceiling(new RectangleF((box.X + 103) * sx, (box.Y + 3 - TopRoom / 2) * sy, 94 * sx, 44 * sy)));
+                    if (panel.Source.Data is not { } data) continue;
+                    var (left, width) = data.ModelLimits.Count > 0 ? (NameWidth, QuotaWidth) : (NameWidth + LabelWidth, BarWidth); // two columns of bars
+                    Invalidate(Rectangle.Ceiling(new RectangleF((box.X + left) * sx, (box.Y - TopRoom) * sy, width * sx, RowHeight * sy)));
                 }
             }
         };
@@ -466,8 +476,8 @@ internal sealed partial class MonitorForm : Form
 
     private bool HitInsideCharacter(PointF point)
     {
-        if (CharacterVisitActive || !settings.CharacterDisplay.HasFlag(CharacterDisplay.Inside)) return false;
-        for (int button = toolsExpanded ? 0 : 8; button <= Office3dButton; button++)
+        if (CharacterVisitActive || !CharacterInside) return false;
+        for (int button = toolsExpanded ? 0 : 8; button <= FoldButton; button++)
             if (ButtonBounds(button).Contains(point)) return false;
         var pose = orange.PoseAt(orangeDistance, DesignSize);
         return orange.HitTestSprite(point, pose.Center, pose.Angle, characterAnimationTime, orange.Height(DesignSize), mirrorX: trackReverse,
@@ -885,6 +895,7 @@ internal sealed partial class MonitorForm : Form
         using var divider = new Pen(Color.FromArgb(80, 93, 107));
         foreach (var (source, bounds) in Panels())
         {
+            if (folded) { DrawFolded(g, source, bounds); continue; }
             if (bounds.X != 0 || bounds.Y != TopRoom)
             {
                 if (vertical) g.DrawLine(divider, 10, bounds.Y - TopRoom, ServiceAreaWidth - 8, bounds.Y - TopRoom);
@@ -893,7 +904,7 @@ internal sealed partial class MonitorForm : Form
             DrawService(g, source, bounds.X, bounds.Y,
                 RemainingColor(100, source.Kind), source.Name);
         }
-        if (!draggingCharacter && !CharacterVisitActive && settings.CharacterDisplay.HasFlag(CharacterDisplay.Inside))
+        if (!draggingCharacter && !CharacterVisitActive && CharacterInside)
         {
             var pose = orange.PoseAt(orangeDistance, size);
             orange.DrawSprite(g, pose.Center, pose.Angle, characterAnimationTime, orange.Height(size), mirrorX: trackReverse,
@@ -913,6 +924,7 @@ internal sealed partial class MonitorForm : Form
         }
         RefreshOffice3dPath();
         DrawButton(g, Office3dButton, "3D", false);
+        DrawFoldArrow(g);
         DrawButton(g, 8, "", toolsExpanded);
         var menu = ButtonBounds(8);
         float menuMiddle = menu.Y + menu.Height / 2;
@@ -920,22 +932,25 @@ internal sealed partial class MonitorForm : Form
         {
             if (toolsExpanded)
             {
-                g.DrawLine(icon, menu.X + 8, menuMiddle - 6, menu.X + 14, menuMiddle);
-                g.DrawLine(icon, menu.X + 14, menuMiddle, menu.X + 8, menuMiddle + 6);
+                g.DrawLine(icon, menu.X + menu.Width / 2 - 3, menuMiddle - 5, menu.X + menu.Width / 2 + 3, menuMiddle);
+                g.DrawLine(icon, menu.X + menu.Width / 2 + 3, menuMiddle, menu.X + menu.Width / 2 - 3, menuMiddle + 5);
             }
-            else for (int line = 0; line < 3; line++) g.DrawLine(icon, menu.X + 6, menuMiddle - 6 + line * 5, menu.X + 16, menuMiddle - 6 + line * 5);
+            else for (int line = 0; line < 3; line++) g.DrawLine(icon, menu.X + menu.Width / 2 - 5, menuMiddle - 4 + line * 4, menu.X + menu.Width / 2 + 5, menuMiddle - 4 + line * 4);
         }
-        using var border = new Pen(Color.White, 3);
-        g.DrawRectangle(border, 1.5f, 1.5f, size.Width - 3, size.Height - 3);
+        using var border = new Pen(folded ? FoldedLine : Color.White, folded ? 2 : 3);
+        float edge = border.Width / 2;
+        g.DrawRectangle(border, edge, edge, size.Width - border.Width, size.Height - border.Width);
     }
 
     internal RectangleF ButtonBounds(int button)
     {
-        // 메뉴 칸(30px)을 위·아래로 나눠 위는 3D 사무실(9), 아래는 목록 펼치기(8). 창 크기는 그대로다.
-        if (button == Office3dButton) return new RectangleF(DesignSize.Width - MenuWidth + 4, 5 + TopRoom / 2, 22, 18);
-        if (button == 8) return new RectangleF(DesignSize.Width - MenuWidth + 4, 27 + TopRoom / 2, 22, 18);
+        if (folded) return FoldedButton(button);
+        // 메뉴 칸: 왼쪽은 한 줄 높이의 접기(10), 오른쪽 위는 3D 사무실(9), 아래는 목록 펼치기(8).
+        if (button == FoldButton) return new RectangleF(DesignSize.Width - MenuWidth + 2, 5, 20, RowHeight - 10);
+        if (button == Office3dButton) return new RectangleF(DesignSize.Width - 26, 5, 22, 17);
+        if (button == 8) return new RectangleF(DesignSize.Width - 26, 24, 22, 17);
         int toolsX = DesignSize.Width - ToolsWidth;
-        return new RectangleF(toolsX + 5 + (button >= 6 ? 3 : button % 3) * 22, (button < 3 || button == 6 ? 5 : 27) + TopRoom / 2, 18, 18);
+        return new RectangleF(toolsX + 5 + (button >= 6 ? 3 : button % 3) * 22, button < 3 || button == 6 ? 5 : 24, 18, 17);
     }
 
     private void DrawButton(Graphics g, int button, string label, bool active)
@@ -949,7 +964,7 @@ internal sealed partial class MonitorForm : Form
         Color ink = notice ? NoticeInk : active ? Color.FromArgb(160, 224, 194) : LabelColor;
         if (button is not (0 or 6 or 7))
         {
-            if (label.Length > 0) DrawText(g, label, buttonFont, ink, area, true);
+            if (label.Length > 0) DrawText(g, label, button == Office3dButton ? office3dFont : buttonFont, ink, area, true);
             return;
         }
         var saved = g.Save();
@@ -989,8 +1004,8 @@ internal sealed partial class MonitorForm : Form
     private bool RefreshSpinActive(UsageSource source) => source.Refreshing ||
         SourceIndex(source) is var index && index >= 0 && refreshStarts[index] >= 0 && Environment.TickCount64 - refreshStarts[index] < 800;
 
-    internal static RectangleF MarkBounds(Rectangle panel) => new(panel.X + 21, panel.Y + 1, 30, 30);
-    private static RectangleF NameBounds(Rectangle panel) => new(panel.X + 1, panel.Y + 24, 72, 24);
+    internal static RectangleF MarkBounds(Rectangle panel) => new(panel.X + (NameWidth - 22) / 2, panel.Y - 2, 22, 22);
+    private static RectangleF NameBounds(Rectangle panel) => new(panel.X + 1, panel.Y + 10, NameWidth - 2, 23);
 
     // The marks move all the time while animation is on, also when nothing is asked of the service.
     private int MarkFrame(UsageSource source)
@@ -1015,8 +1030,8 @@ internal sealed partial class MonitorForm : Form
             var now = (MarkFrame(source), RefreshStep(source));
             if (now == shownMarks[SourceIndex(source)]) continue;
             shownMarks[SourceIndex(source)] = now;
-            Invalidate(Scaled(MarkBounds(bounds)));
-            Invalidate(Scaled(NameBounds(bounds)));
+            Invalidate(Scaled(folded ? FoldedMark(bounds) : MarkBounds(bounds)));
+            Invalidate(Scaled(folded ? FoldedName(bounds) : NameBounds(bounds)));
             changed++;
         }
         return changed;
@@ -1031,7 +1046,9 @@ internal sealed partial class MonitorForm : Form
         return fade;
     }
 
-    private void DrawMark(Graphics g, UsageSource source, int x, int y, int frame)
+    private void DrawMark(Graphics g, UsageSource source, int x, int y, int frame) => DrawMark(g, source, MarkBounds(new Rectangle(x, y, 0, 0)), frame);
+
+    private void DrawMark(Graphics g, UsageSource source, RectangleF area, int frame)
     {
         if (!markSheets.TryGetValue(source.Kind, out var sheet)) markSheets.Add(source.Kind, sheet = ServiceMarks.Sheet(source.Kind));
         int step = RefreshStep(source);
@@ -1039,20 +1056,17 @@ internal sealed partial class MonitorForm : Form
         var saved = g.Save();
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.DrawImage(sheet, Rectangle.Round(MarkBounds(new Rectangle(x, y, 0, 0))), frame % ServiceMarks.Columns * ServiceMarks.Cell,
+        g.DrawImage(sheet, Rectangle.Round(area), frame % ServiceMarks.Columns * ServiceMarks.Cell,
             frame / ServiceMarks.Columns * ServiceMarks.Cell, ServiceMarks.Cell, ServiceMarks.Cell, GraphicsUnit.Pixel, solid);
         g.Restore(saved);
     }
 
-    internal static RectangleF ServiceIconBounds(Rectangle panel) => new(panel.X + 18, panel.Y + 3, 36, 27);
+    internal static RectangleF ServiceIconBounds(Rectangle panel) => new(panel.X + (NameWidth - 32) / 2, panel.Y, 32, 23);
 
     private void DrawBrand(Graphics g, ServiceKind kind, string name, Color color, RectangleF area, int frame)
     {
-        using var transform = g.Transform;
-        var elements = transform.Elements;
-        float scale = Math.Max(MathF.Sqrt(elements[0] * elements[0] + elements[1] * elements[1]),
-            MathF.Sqrt(elements[2] * elements[2] + elements[3] * elements[3]));
-        float rasterScale = Math.Max(1, MathF.Ceiling(scale * 4) / 4);
+        // One size for every name: the letters are kept until the window's size changes.
+        float rasterScale = Math.Max(1, MathF.Ceiling(ClientSize.Width / (float)DesignSize.Width * NameGrowth * 4) / 4);
         if (brandRasterScale != rasterScale)
         {
             ClearBrandGlyphs();
@@ -1116,16 +1130,8 @@ internal sealed partial class MonitorForm : Form
         string? plan = source.Data?.PlanLabel;
         string? account = source.AccountLabel is { } own ? Lang.Show(own) : null;
         bool secondLine = plan is not null || account is not null;
-        DrawBrand(g, source.Kind, name, accent, new RectangleF(x + 3, y + (secondLine ? source.Claude ? 26 : 27 : 31), 66, 13), frame); // the cloud leaves room above
-        if (account is not null)
-        {
-            // Several Claude accounts: the account label goes under the brand, with the plan when it still fits.
-            var area = new RectangleF(x + 2, y + 39, 68, 8);
-            string text = plan is null ? account : account + " · " + plan;
-            if (plan is not null && g.MeasureString(text, accountFont, PointF.Empty, StringFormat.GenericTypographic).Width > area.Width) text = account;
-            DrawText(g, text, accountFont, TimeColor, area, true);
-        }
-        else if (plan is not null) DrawText(g, plan, planFont, TimeColor, new RectangleF(x + 2, y + 39, 68, 8), true);
+        DrawName(g, source, accent, new RectangleF(x + 1, y + (secondLine ? 17 : 23), NameWidth - 2, 13), frame);
+        DrawPlan(g, plan, account, new RectangleF(x + 3, y + 28.5f, NameWidth - 6, 12));
         y -= TopRoom / 2; // what stands beside the mark: in the middle of the row
         if (!source.Enabled || source.Connecting)
         {
@@ -1144,17 +1150,58 @@ internal sealed partial class MonitorForm : Form
             return;
         }
         bool outdated = source.Failed || DateTimeOffset.UtcNow - source.Data!.Retrieved > TimeSpan.FromMinutes(7); // nobody there: asked every 5 minutes
-        using var dot = new SolidBrush(outdated ? Color.FromArgb(211, 157, 92) : accent);
-        g.FillEllipse(dot, x + 70, y + 34, 4, 4);
         bool pro = UsesPremiumPalette(source.Kind, source.Data);
-        // One line per limit, as the 3D office's bar: three lines are thinner, so every panel is as high.
-        bool compact = rows.Count > 2;
-        int height = compact ? CompactLine : QuotaLine, step = compact ? 15 : 21, top = y + (RowHeight - TopRoom - step * (rows.Count - 1) - height) / 2;
+        if (source.Data!.ModelLimits is { Count: > 0 } models && models.Any(limit => limit.Gemini) && models.Any(limit => !limit.Gemini))
+        {
+            DrawModelQuotas(g, models, x + NameWidth, y, source.Kind, outdated);
+            return;
+        }
+        // One line per limit, all alike: two lines stand a little further apart than three.
+        int step = rows.Count > 2 ? CloseLine : QuotaLine + 1, top = y + (RowHeight - TopRoom - step * (rows.Count - 1) - QuotaLine) / 2;
         for (int row = 0; row < rows.Count; row++)
-            DrawQuota(g, rows[row].Quota, x + 79, top + row * step, rows[row].Title, source.Kind, outdated, QuotaWidth, pro, compact, crimson: rows[row].Scoped);
+            DrawQuota(g, rows[row].Quota, x + NameWidth, top + row * step, rows[row].Title, source.Kind, outdated, QuotaWidth, pro, LimitColor(source, rows, row));
     }
 
-    private const int QuotaLine = 18, CompactLine = 14, QuotaWidth = 202;
+    /// <summary>Claude's five hours and week are alike, a model's own week (Fable) a little deeper. Null: the color of the share left.</summary>
+    private static Color? LimitColor(UsageSource source, IReadOnlyList<(string Title, Quota Quota, bool Scoped)> rows, int row) =>
+        source.Kind != ServiceKind.Claude || rows[row].Quota.Remaining <= 20 ? null :
+        rows[row].Scoped ? Color.FromArgb(230, 132, 84) : Color.FromArgb(255, 180, 116);
+
+    /// <summary>The name with its moving letters. Claude's puff up; the others are as big as those at their largest. Too long a name
+    /// (Antigravity) gets smaller letters, narrowed by a tenth at most.</summary>
+    private void DrawName(Graphics g, UsageSource source, Color color, RectangleF area, int frame, float scale = .92f)
+    {
+        if (!source.Claude) scale *= NameGrowth;
+        float natural = g.MeasureString(source.Name, brandFont, PointF.Empty, brandFormat).Width + ServiceMarks.Gap(source.Kind) * brandFont.Size / ServiceMarks.Em * (source.Name.Length - 1);
+        float across = Math.Min(scale, area.Width / natural);
+        scale = Math.Min(scale, across / .9f);
+        var saved = g.Save();
+        g.TranslateTransform(area.X, area.Y);
+        g.ScaleTransform(across, scale);
+        DrawBrand(g, source.Kind, source.Name, color, new RectangleF(0, 0, area.Width / across, area.Height / scale), frame);
+        g.Restore(saved);
+    }
+    private const float NameGrowth = 1.2f;
+
+    /// <summary>The plan under the brand; with several Claude accounts the account label before it. Narrowed a little rather than cut;
+    /// a label too long for that stands alone.</summary>
+    private void DrawPlan(Graphics g, string? plan, string? account, RectangleF area)
+    {
+        if ((plan ?? account) is null) return;
+        var font = account is null ? planFont : accountFont;
+        float Fit(string text) => (area.Width - 2) / g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width;
+        string text = account is null ? plan! : plan is null ? account : account + " · " + plan;
+        if (account is not null && plan is not null && Fit(text) < .7f) text = account;
+        float scale = Math.Min(account is null ? 1 : .88f, Fit(text));
+        var saved = g.Save();
+        g.TranslateTransform(area.X + area.Width / 2, area.Y);
+        g.ScaleTransform(scale, 1);
+        DrawText(g, text, font, TimeColor, new RectangleF(-area.Width, 0, area.Width * 2, area.Height), true);
+        g.Restore(saved);
+    }
+
+    // A line: name, bar, share left and time, close together.
+    private const int QuotaLine = 16, CloseLine = 13, LabelWidth = 20, BarWidth = 42, PercentWidth = 35, TimeWidth = 37, QuotaWidth = LabelWidth + BarWidth + PercentWidth + TimeWidth;
 
     /// <summary>The limits this account has, in the 3D office's order; a missing one is not drawn.</summary>
     internal static IReadOnlyList<(string Title, Quota Quota, bool Scoped)> QuotaRows(Snapshot? data)
@@ -1162,6 +1209,7 @@ internal sealed partial class MonitorForm : Form
         var rows = new List<(string, Quota, bool)>();
         if (data?.FiveHour is { } five) rows.Add((data.PrimaryLabel ?? "5시간", five, false));
         if (data?.Weekly is { } weekly) rows.Add((data.SecondaryLabel ?? "주간", weekly, false));
+        foreach (var limit in data?.ModelLimits ?? []) rows.Add((limit.Title, limit.Quota, false));
         if (data?.ScopedWeekly is [var scoped, ..]) rows.Add((scoped.Label, scoped.Quota, true));
         return rows;
     }
@@ -1169,20 +1217,23 @@ internal sealed partial class MonitorForm : Form
     /// <summary>The same short names as the 3D office (usage-hud.js SHORT_TITLES).</summary>
     internal static string ShortTitle(string title) => title switch
     {
-        "5시간" => "5h", "주간" => "7d", "월간" => "30d", "Fable" => "Fa", "Opus" => "Op", "Sonnet" => "Sn", "Haiku" => "Hk", "Gemini" => "Gem", "Claude·GPT" => "C·G",
+        "5시간" => "5h", "주간" => "7d", "월간" => "30d", "Fable" => "Fa", "Opus" => "Op", "Sonnet" => "Sn", "Haiku" => "Hk",
+        "Gemini 5시간" => "G 5h", "Gemini 주간" => "G 7d", "Claude·GPT 5시간" => "C 5h", "Claude·GPT 주간" => "C 7d",
         _ => title.Length > 3 ? title[..2] : title
     };
 
+    /// <summary>Antigravity's limits in full words, one line each: the share left and the time until the reset. "" without any.</summary>
+    internal static string LimitDetails(Snapshot? data) => string.Join("\n", (data?.ModelLimits ?? []).Select(limit =>
+        Lang.Show(limit.Title) + (limit.Quota.Expired ? "" : Lang.T($" · {limit.Quota.Remaining:0.#}% 남음", $" · {limit.Quota.Remaining:0.#}% left")) +
+        (limit.Quota.Reset is null ? "" : " · " + (limit.Quota.Expired ? Countdown(limit.Quota.Reset) :
+            Lang.T(Countdown(limit.Quota.Reset) + " 초기화", "resets " + Countdown(limit.Quota.Reset))))));
+
     private void DrawWords(Graphics g, int x, int y, string text, string? hint, Color color)
     {
-        DrawText(g, text, valueFont, color, new RectangleF(x + 79, y + (hint is null ? 15 : 6), QuotaWidth, 20));
-        if (hint is not null) DrawText(g, hint, hintFont, Muted, new RectangleF(x + 79, y + 25, QuotaWidth, 18));
+        DrawFitted(g, text, valueFont, color, new RectangleF(x + NameWidth, y + (hint is null ? 17 : 8), QuotaWidth, 20), end: false);
+        if (hint is not null) DrawFitted(g, hint, hintFont, Muted, new RectangleF(x + NameWidth, y + 27, QuotaWidth, 18), end: false);
     }
 
-    // Three lines in one panel: smaller letters and a thinner bar.
-    private readonly Font compactLabelFont = new("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font compactValueFont = new("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font compactTimeFont = new("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel);
     private readonly Font hintFont = new("맑은 고딕", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
 
     // Fable bar fill: blend the band toward crimson (text stays untouched). The <=20% warning band is left
@@ -1228,32 +1279,56 @@ internal sealed partial class MonitorForm : Form
         return brush;
     }
 
-    private void DrawQuota(Graphics g, Quota? quota, int x, int y, string title, ServiceKind kind, bool outdated, int width = 200, bool pro = false, bool compact = false, bool crimson = false)
+    private void DrawQuota(Graphics g, Quota? quota, int x, int y, string title, ServiceKind kind, bool outdated, int width = QuotaWidth, bool pro = false, Color? own = null)
     {
         // "5h [bar] 81% 3h36m": x and y are the line's corner, width its whole length.
         bool valid = quota is not null && !quota.Expired;
-        int lineH = compact ? CompactLine : QuotaLine, fillH = compact ? 6 : 8, barY = (lineH - fillH - 2) / 2;
-        const int labelW = 24, percentW = 39, timeW = 46;
-        RectangleF Cell(int left, int cellWidth) => new(x + left, y - 2, cellWidth, lineH + 4);
-        var color = valid ? RemainingColor(pro ? 100 : quota!.Remaining, kind) : Muted;
-        var band = crimson && valid && (pro || quota!.Remaining > 20) ? CrimsonTint(color) : color;
-        DrawFitted(g, ShortTitle(title), compact ? compactLabelFont : labelFont, pro ? Color.FromArgb(238, 197, 255) : LabelColor, Cell(0, labelW), end: false);
-        DrawFitted(g, valid ? $"{quota!.Remaining:0.#}%" : "—", compact ? compactValueFont : percentFont, color, Cell(width - timeW - percentW, percentW));
-        DrawFitted(g, ShortCountdown(quota?.Reset), compact ? compactTimeFont : timeFont, TimeColor, Cell(width - timeW, timeW));
-        x += labelW;
-        width -= labelW + percentW + timeW;
+        const int fillH = 5;
+        RectangleF Cell(int left, int cellWidth) => new(x + left, y - 2, cellWidth, QuotaLine + 4);
+        var color = valid ? own ?? RemainingColor(pro ? 100 : quota!.Remaining, kind) : Muted;
+        int bar = width - LabelWidth - PercentWidth - TimeWidth;
+        DrawFitted(g, ShortTitle(title), labelFont, valid ? own ?? LabelColor : LabelColor, Cell(0, LabelWidth - 3));
+        DrawFitted(g, valid ? $"{quota!.Remaining:0}%" : "—", percentFont, color, Cell(LabelWidth + bar + 3, PercentWidth - 3), end: false);
+        DrawFitted(g, ShortCountdown(quota?.Reset), timeFont, TimeColor, Cell(width - TimeWidth + 1, TimeWidth - 1), end: false);
+        DrawBar(g, valid ? quota : null, x + LabelWidth, y + (QuotaLine - fillH - 2) / 2, bar, fillH, color, kind, outdated, pro && own is null);
+    }
+
+    /// <summary>Antigravity in a panel as wide as the others: Gemini on the left, Claude·GPT on the right; five hours above the week.
+    /// Only the limits there are; their reset times are in the hint.</summary>
+    private void DrawModelQuotas(Graphics g, IReadOnlyList<ModelQuota> limits, int x, int y, ServiceKind kind, bool outdated)
+    {
+        const int column = (QuotaWidth - LabelWidth) / 2, bar = column - PercentWidth - 1, fillH = 5;
+        int top = y + (RowHeight - TopRoom - CloseLine * 2 - QuotaLine) / 2;
+        RectangleF Cell(int left, int line, int width) => new(x + left, top + line * CloseLine - 2, width, QuotaLine + 4);
+        DrawFitted(g, "Gemini", hintFont, TimeColor, Cell(LabelWidth, 0, column - 4), end: false);
+        DrawFitted(g, "Claude", hintFont, TimeColor, Cell(LabelWidth + column, 0, column - 4), end: false);
+        DrawFitted(g, "5h", labelFont, LabelColor, Cell(0, 1, LabelWidth - 3));
+        DrawFitted(g, "7d", labelFont, LabelColor, Cell(0, 2, LabelWidth - 3));
+        foreach (var limit in limits)
+        {
+            int left = LabelWidth + (limit.Gemini ? 0 : column), line = limit.Weekly ? 2 : 1;
+            bool valid = !limit.Quota.Expired;
+            var color = valid ? RemainingColor(limit.Quota.Remaining, kind) : Muted;
+            DrawBar(g, valid ? limit.Quota : null, x + left, top + line * CloseLine + (QuotaLine - fillH - 2) / 2, bar, fillH, color, kind, outdated);
+            DrawFitted(g, valid ? $"{limit.Quota.Remaining:0}%" : "—", percentFont, color, Cell(left + bar + 3, line, PercentWidth - 3), end: false);
+        }
+    }
+
+    /// <summary>The bar alone: the share left, or an empty track without <paramref name="quota"/>.</summary>
+    private void DrawBar(Graphics g, Quota? quota, int x, int y, int width, int fillH, Color band, ServiceKind kind, bool outdated, bool pro = false, bool crimson = false)
+    {
         using var track = new SolidBrush(Color.FromArgb(12, 16, 22));
         using var outline = new Pen(outdated ? Color.FromArgb(211, 157, 92) : Color.FromArgb(151, 166, 185));
-        g.FillRectangle(track, x, y + barY, width, fillH + 2);
-        if (valid)
+        g.FillRectangle(track, x, y, width, fillH + 2);
+        if (quota is not null)
         {
-            float length = (float)((width - 2) * quota!.Remaining / 100);
+            float length = (float)((width - 2) * quota.Remaining / 100);
             if (settings.VisualEffects && length > 1)
             {
                 double t = EffectTime + (int)kind * .41;
                 var state = g.Save();
-                g.SetClip(new RectangleF(x + 1, y + barY + 1, length, fillH), CombineMode.Intersect);
-                using Brush palette = pro ? ProFill(x + 1, y + barY + 1, length, band, crimson) : new SolidBrush(band);
+                g.SetClip(new RectangleF(x + 1, y + 1, length, fillH), CombineMode.Intersect);
+                using Brush palette = pro ? ProFill(x + 1, y + 1, length, band, crimson) : new SolidBrush(band);
                 if (palette is LinearGradientBrush rainbow) rainbow.WrapMode = WrapMode.TileFlipX;
                 using var lightA = LightWave(64, pro ? .48f : .22f);
                 using var lightB = LightWave(91, pro ? .54f : .28f);
@@ -1266,7 +1341,7 @@ internal sealed partial class MonitorForm : Form
                         gradient.ResetTransform();
                         gradient.TranslateTransform(bend * Math.Min(length * .14f, 17), 0);
                     }
-                    float line = y + barY + 1 + row;
+                    float line = y + 1 + row;
                     g.FillRectangle(palette, x + 1, line, length, 1);
                     lightA.ResetTransform();
                     lightA.TranslateTransform(x + 1 + (float)(t * 28 % 64) + bend * 13, 0);
@@ -1279,11 +1354,11 @@ internal sealed partial class MonitorForm : Form
             }
             else
             {
-                using Brush fill = pro ? ProFill(x + 1, y + barY + 1, length, band, crimson) : new SolidBrush(band);
-                g.FillRectangle(fill, x + 1, y + barY + 1, length, fillH);
+                using Brush fill = pro ? ProFill(x + 1, y + 1, length, band, crimson) : new SolidBrush(band);
+                g.FillRectangle(fill, x + 1, y + 1, length, fillH);
             }
         }
-        g.DrawRectangle(outline, x + 0.5f, y + barY + 0.5f, width - 1, fillH + 1);
+        g.DrawRectangle(outline, x + 0.5f, y + 0.5f, width - 1, fillH + 1);
     }
 
     private static LinearGradientBrush LightWave(int period, float strength)
@@ -1356,13 +1431,15 @@ internal sealed partial class MonitorForm : Form
             return;
         }
         int button = -1;
-        for (int i = toolsExpanded ? 0 : 8; i <= Office3dButton; i++) if (ButtonBounds(i).Contains(point)) { button = i; break; }
+        for (int i = toolsExpanded ? 0 : 8; i <= FoldButton; i++) if (ButtonBounds(i).Contains(point)) { button = i; break; }
         var source = Panels().FirstOrDefault(p => p.Bounds.Contains((int)point.X, (int)point.Y)).Source;
         int service = source is null ? -1 : (int)source.Kind;
         int part = button >= 0 ? button + 4 : service;
-        bool overIcon = Panels().Any(panel => ServiceIconBounds(panel.Bounds).Contains(point));
+        bool overIcon = !folded && Panels().Any(panel => ServiceIconBounds(panel.Bounds).Contains(point));
         Cursor = button >= 0 || overIcon ? Cursors.Hand : Cursors.SizeAll;
-        if (part == hoverPart) return;
+        // The limits in words follow the numbers while the pointer moves over them.
+        string details = button >= 0 || source is null ? "" : folded ? FoldedDetails(source) : point.X < ServiceAreaWidth ? LimitDetails(source.Data) : "";
+        if (part == hoverPart && details.Length == 0) return;
         hoverPart = part;
         if (button >= 0)
         {
@@ -1376,12 +1453,14 @@ internal sealed partial class MonitorForm : Form
                 5 => Lang.T("캐릭터 크기 줄이기", "Smaller character"),
                 6 => Lang.T("캐릭터 선택", "Choose character"),
                 7 => Lang.T("정보", "Info"),
+                FoldButton => folded ? Lang.T("숫자까지 펼치기", "Show the numbers") : Lang.T("작게 접기", "Fold to icons"),
                 Office3dButton => Office3dAvailable ? Lang.T("3D 사무실 열기", "Open the 3D office") : Lang.T("3D 사무실 소개·설치", "About and install the 3D office"),
                 _ => toolsExpanded ? Lang.T("버튼 목록 접기", "Hide buttons") : Lang.T("버튼 목록 펼치기", "Show buttons")
             });
             return;
         }
-        tooltip.SetToolTip(this, source is null || point.X >= ServiceAreaWidth ? "" : Lang.T("아이콘 클릭: 연결 새로고침", "Click the icon to refresh"));
+        string help = source is null || (!folded && point.X >= ServiceAreaWidth) ? "" : (details.Length == 0 ? "" : details + "\n") + Lang.T("아이콘 클릭: 연결 새로고침", "Click the icon to refresh");
+        if (tooltip.GetToolTip(this) != help) tooltip.SetToolTip(this, help);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -1391,19 +1470,25 @@ internal sealed partial class MonitorForm : Form
         if (e.Button != MouseButtons.Left) return;
         var point = LogicalPoint(e.Location);
         if (HitInsideCharacter(point)) { BeginCharacterPress(PointToScreen(e.Location), fromOutside: false); return; }
-        for (int i = toolsExpanded ? 0 : 8; i <= Office3dButton; i++)
+        for (int i = toolsExpanded ? 0 : 8; i <= FoldButton; i++)
         {
             if (!ButtonBounds(i).Contains(point)) continue;
-            switch (i) { case 0: TogglePin(); break; case 1: ToggleLayout(); break; case 2: ChangeOrangeSize(4); break; case 3: Close(); break; case 4: HideToTray(); break; case 5: ChangeOrangeSize(-4); break; case 6: characterMenu.Show(this, new Point(e.X, e.Y)); break; case 7: ShowConnections(acknowledgeUpdate: true); break; case 8: ToggleTools(); break; case Office3dButton: UseOffice3dButton(); break; }
+            switch (i) { case 0: TogglePin(); break; case 1: ToggleLayout(); break; case 2: ChangeOrangeSize(4); break; case 3: Close(); break; case 4: HideToTray(); break; case 5: ChangeOrangeSize(-4); break; case 6: characterMenu.Show(this, new Point(e.X, e.Y)); break; case 7: ShowConnections(acknowledgeUpdate: true); break; case 8: ToggleTools(); break; case Office3dButton: UseOffice3dButton(); break; case FoldButton: ToggleFold(); break; }
             return;
         }
+        if (folded) { MoveFolded(e.Location, point); return; }
         foreach (var panel in Panels())
         {
             if (!ServiceIconBounds(panel.Bounds).Contains(point)) continue;
             _ = panel.Source.RefreshAsync();
             return;
         }
-        var screen = PointToScreen(e.Location);
+        MoveWindow(e.Location);
+    }
+
+    private void MoveWindow(Point point)
+    {
+        var screen = PointToScreen(point);
         var position = (IntPtr)unchecked((screen.Y << 16) | (screen.X & 0xffff));
         ReleaseCapture();
         SendMessage(Handle, 0xA1, (IntPtr)2, position);
@@ -1426,8 +1511,8 @@ internal sealed partial class MonitorForm : Form
             foreach (var source in sources) source.Changed -= RefreshDisplay;
             applicationIcon.Dispose(); fade.Dispose();
             foreach (var sheet in markSheets.Values) sheet.Dispose();
-            labelFont.Dispose(); percentFont.Dispose(); valueFont.Dispose(); timeFont.Dispose(); brandFont.Dispose(); buttonFont.Dispose(); planFont.Dispose(); accountFont.Dispose();
-            compactLabelFont.Dispose(); compactValueFont.Dispose(); compactTimeFont.Dispose(); hintFont.Dispose();
+            labelFont.Dispose(); percentFont.Dispose(); valueFont.Dispose(); timeFont.Dispose(); brandFont.Dispose(); buttonFont.Dispose(); office3dFont.Dispose(); foldedFont.Dispose(); foldedSmallFont.Dispose(); planFont.Dispose(); accountFont.Dispose();
+            hintFont.Dispose();
             brandFormat.Dispose();
             ClearBrandGlyphs();
         }

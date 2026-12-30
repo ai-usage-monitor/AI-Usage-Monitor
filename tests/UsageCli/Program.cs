@@ -89,6 +89,8 @@ internal static class Program
         Check(data is { FiveHour.Used: 12, Weekly.Used: 3.5 } && data.FiveHour!.Reset == At(2026, 12, 23, 20, 19) && data.Weekly!.Reset == At(2026, 12, 29, 17, 19), "Gemini 사용량 화면에서 두 한도와 초기화 시각을 각각 읽음");
         Check(data!.PlanLabel is null && GeminiWeb.Parse(page + "\nAI Plus(으)로 사용량 늘리기\n업그레이드", now)?.PlanLabel == "Free" &&
             GeminiWeb.Parse(page + "\nAI Pro(으)로 사용량 늘리기\n업그레이드", now)?.PlanLabel is null, "Gemini 요금제는 AI Plus를 권할 때만 Free");
+        Check(GeminiWeb.Plan(page + "\nPRO\nAI Ultra(으)로 사용량 늘리기") == "Pro" && GeminiWeb.Plan("ULTRA\n" + page) == "Ultra" && GeminiWeb.Plan(page + "\nPro") is null &&
+            GeminiWeb.Plan("PRO\nULTRA\n" + page) is null, "유료 계정은 화면의 배지로 요금제를 읽고, 둘이면 추측하지 않음");
         Check(GeminiWeb.Parse("CANARY 40% 사용됨\n로그인", now) is null && GeminiWeb.Parse("현재 사용량\n10% 사용됨\n20% 사용됨\n주간 한도\n5% 사용됨", now) is { FiveHour: null, Weekly.Used: 5 }, "Gemini 화면이 다르면 숫자를 추측하지 않음");
         Check(GeminiWeb.ResetTime("오전 1:05에 초기화", now) == At(2026, 12, 24, 1, 5) && GeminiWeb.ResetTime("1월 2일 오전 12:00에 초기화", now) == At(2027, 1, 2, 0, 0), "Gemini 초기화 시각은 다음 날과 다음 해로 넘어감");
 
@@ -96,7 +98,7 @@ internal static class Program
         string browser = Path.Combine(root, "msedge.exe"), profile = Path.Combine(root, "gemini-browser"), numbers = Path.Combine(root, "gemini-usage.json");
         File.WriteAllText(browser, "");
         int asked = 0;
-        (string Text, bool SignedOut) answer = (page, false);
+        (string Text, bool SignedOut, string? Account) answer = (page, false, null);
         var web = new GeminiWeb(root) { Page = (_, _) => { asked++; return Task.FromResult(answer); } };
         using var source = new UsageSource(ServiceKind.Gemini) { GeminiUsage = web.ReadAsync };
         await source.TickAsync(true);
@@ -116,17 +118,25 @@ internal static class Program
             await other.TickAsync();
             Check(asked == 1 && other.Data?.FiveHour?.Used == 12, "3D와 미니 모드는 저장된 숫자를 함께 씀");
         }
+        string account = GeminiWeb.AccountHash("Canary@Example.com")!, later = GeminiWeb.AccountHash("other@example.com")!;
+        answer = (page + "\nPRO", false, account);
+        await web.ReadAsync(true, default);
+        File.WriteAllText(numbers, File.ReadAllText(numbers).Replace("\"at\":", "\"at\":1,\"was\":")); // long ago: asked again
+        var again = await web.ReadAsync(true, default);
+        Check(again.Data.PlanLabel == "Pro" && web.PlanOf(account.ToUpperInvariant(), DateTimeOffset.UtcNow) == "Pro" && web.PlanOf(later, DateTimeOffset.UtcNow) is null &&
+            !File.ReadAllText(numbers).Contains("canary", StringComparison.OrdinalIgnoreCase), "같은 계정의 Antigravity만 Gemini 화면의 요금제를 함께 쓰고, 주소는 남기지 않음");
+        asked = 1;
         File.WriteAllText(Path.Combine(profile, "lockfile"), "");
         File.WriteAllText(numbers, "{\"at\":" + DateTimeOffset.UtcNow.AddMinutes(-15).ToUnixTimeMilliseconds() + ",\"windows\":[{\"kind\":\"5h\",\"used\":7,\"resetsAt\":null}]}");
         source.Reconnect();
         await source.TickAsync();
         Check(asked == 1 && source.Data?.FiveHour?.Used == 7 && Next(source) - DateTimeOffset.UtcNow < TimeSpan.FromSeconds(16) && !web.SignOut() && web.LoginCommands([browser]).Count == 0, "전용 브라우저가 열려 있으면 조회·로그인·삭제를 하지 않고 마지막 숫자 유지");
         File.Delete(Path.Combine(profile, "lockfile"));
-        answer = ("CANARY", false);
+        answer = ("CANARY", false, null);
         source.Reconnect();
         await source.TickAsync();
         Check(source is { Failed: true, Status: "화면을 읽지 못함" }, "Gemini 화면을 읽지 못한 것과 로그인 필요를 구분");
-        answer = ("로그인", true);
+        answer = ("로그인", true, null);
         source.Reconnect();
         await source.TickAsync();
         Check(source is { Failed: true, Status: "로그인 필요", Data: null } && !File.Exists(numbers), "로그인이 풀리면 이전 숫자를 지움");
@@ -175,7 +185,7 @@ internal static class Program
             var soon = DateTimeOffset.UtcNow;
             Check(MonitorForm.Countdown(soon.AddMinutes(134.5)) == "2시간 14분 후", "한국어 남은 시간");
             Lang.English = true;
-            var stored = Statuses.Concat(["팀", "개인", "5시간", "주간", "월간", "Claude · 팀", "Claude · Synth Org (개인)", "자동 갱신 · 요금제 정보 없음"])
+            var stored = Statuses.Concat(["팀", "개인", "5시간", "주간", "월간", "Gemini 5시간", "Gemini 주간", "Claude·GPT 5시간", "Claude·GPT 주간", "Claude · 팀", "Claude · Synth Org (개인)", "자동 갱신 · 요금제 정보 없음"])
                 .Concat(Statuses.Select(status => "로그인 절차 완료 · " + status)).ToArray();
             Check(Lang.T("가", "a") == "a" && stored.All(text => !Hangul(Lang.Show(text))), "영어에서는 저장된 모든 상태·라벨에 한글이 남지 않음");
             Check(Lang.Show("Claude · 팀") == "Claude · Team" && Lang.Show("Synth Org (개인)") == "Synth Org (Personal)" &&
@@ -426,17 +436,33 @@ internal static class Program
     private static async Task CheckAntigravityAsync(string settingsFile)
     {
         Snapshot Parse(string json) { using var document = JsonDocument.Parse(json); return UsageParser.Antigravity(document.RootElement, DateTimeOffset.UtcNow); }
-        Check(Parse(AntigravityGroups) is { FiveHour: { Used: 75, Reset: { Year: 2027, Day: 2 } }, Weekly: { Used: 100, Reset: null }, PrimaryLabel: "Gemini", SecondaryLabel: "Claude·GPT" },
-            "Antigravity는 모델 묶음마다 가장 적게 남은 한도와 초기화 시각");
-        Check(Parse("""{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-weekly","remaining_fraction":0.6}]}]}""") is { FiveHour: null, Weekly.Used: 40, SecondaryLabel: "Gemini" }, "묶음이 하나면 한 칸");
-        Check(new[] { "{}", "[]", """{"groups":[{"name":"Gemini","buckets":[{"remaining_fraction":2},{"remaining_fraction":"1"},7]}]}""" }.All(json => Parse(json).Weekly is null), "모르는 답은 수치 없음");
+        Check(Parse(AntigravityGroups) is { FiveHour: null, Weekly: null, ModelLimits: [{ Title: "Gemini 5시간", Quota: { Used: 10, Reset: { Year: 2026, Day: 31 } } },
+            { Title: "Gemini 주간", Quota: { Used: 75, Reset: { Year: 2027, Day: 2 } } }, { Title: "Claude·GPT 주간", Quota: { Used: 100, Reset: null } }] },
+            "Antigravity 한도를 따로 읽고, 꺼진 한도와 모르는 묶음은 뺌");
+        // The shape agy 1.6.4 answers with.
+        string soon = DateTimeOffset.UtcNow.AddMinutes(134.5).ToString("O"), later = DateTimeOffset.UtcNow.AddHours(51.5).ToString("O");
+        var four = Parse($$"""{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.4,"reset_time":"{{later}}"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.875,"reset_time":"{{soon}}"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"{{later}}"},{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]} } }""");
+        Check(four.ModelLimits.Select(limit => (limit.Title, limit.Quota.Remaining)).SequenceEqual(new[] { ("Gemini 5시간", 87.5), ("Gemini 주간", 40d), ("Claude·GPT 5시간", 100d), ("Claude·GPT 주간", 0d) }) &&
+            four.ModelLimits[2].Quota.Reset is null, "Antigravity 한도 네 개를 모두 읽음");
+        Check(MonitorForm.LimitDetails(four) == "Gemini 5시간 · 87.5% 남음 · 2시간 14분 후 초기화\nGemini 주간 · 40% 남음 · 2일 3시간 후 초기화\nClaude·GPT 5시간 · 100% 남음\nClaude·GPT 주간 · 0% 남음 · 2일 3시간 후 초기화",
+            "마우스 안내에 한도 이름, 남은 비율, 초기화까지 남은 시간");
+        Lang.English = true;
+        try
+        {
+            Check(MonitorForm.LimitDetails(four) == "Gemini 5 hours · 87.5% left · resets in 2h 14m\nGemini weekly · 40% left · resets in 2d 3h\nClaude·GPT 5 hours · 100% left\nClaude·GPT weekly · 0% left · resets in 2d 3h", "영어 마우스 안내");
+        }
+        finally { Lang.English = false; }
+        Check(Parse("""{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-monthly","window":"monthly","remaining_fraction":0.1},{"id":"gemini-5h","window":"5h","remaining_fraction":0.5}]}]}""") is { ModelLimits: [{ Title: "Gemini 5시간" }] } &&
+            MonitorForm.LimitDetails(null) == "", "모르는 기간의 한도는 다른 한도로 표시하지 않음");
+        Check(Parse("""{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-weekly","remaining_fraction":0.6}]}]}""") is { ModelLimits: [{ Title: "Gemini 주간", Quota.Used: 40 }] }, "한도가 하나면 하나만");
+        Check(new[] { "{}", "[]", """{"groups":[{"name":"Gemini","buckets":[{"remaining_fraction":2},{"remaining_fraction":"1"},7]}]}""" }.All(json => Parse(json).ModelLimits.Count == 0), "모르는 답은 수치 없음");
         var cli = new SyntheticCli { Antigravity = () => ("a", AntigravityGroups) };
         using var source = new UsageSource(ServiceKind.Antigravity, cli);
         await source.TickAsync(true);
-        Check(source is { Failed: false, Name: "Antigravity", Data.FiveHour.Remaining: 25 } && Math.Abs((Next(source) - DateTimeOffset.UtcNow).TotalSeconds - 120) < 5, "Antigravity 사용량, 다음 조회는 2분 뒤");
+        Check(source is { Failed: false, Name: "Antigravity", Data.ModelLimits: [_, { Quota.Remaining: 25 }, _] } && Math.Abs((Next(source) - DateTimeOffset.UtcNow).TotalSeconds - 120) < 5, "Antigravity 사용량, 다음 조회는 2분 뒤");
         cli.Antigravity = () => throw new UsageCliException("조회 실패 · 자동 재시도");
         await source.TickAsync(true);
-        Check(source is { Failed: true, Data.FiveHour.Remaining: 25 }, "Antigravity 일시 오류는 마지막 수치 유지");
+        Check(source is { Failed: true, Data.ModelLimits: [_, { Quota.Remaining: 25 }, _] }, "Antigravity 일시 오류는 마지막 수치 유지");
         cli.Antigravity = () => ("b", "{}");
         await source.TickAsync(true);
         Check(source is { Data: null, Status: "한도 정보 없음" }, "Antigravity 계정이 바뀌면 이전 수치 제거");
@@ -449,6 +475,13 @@ internal static class Program
         settings.SetEnabled(ServiceKind.Antigravity, true);
         settings.Save(settingsFile);
         Check(MonitorSettings.Load(settingsFile).IsEnabled(ServiceKind.Antigravity) && !File.ReadAllText(settingsFile).Contains("\"GeminiEnabled\""), "Antigravity 켜짐 저장");
+        MonitorSettings.FollowOffice(["--from-3d", "--services=claude,gemini"], settingsFile);
+        var followed = MonitorSettings.Load(settingsFile);
+        Check(followed.ClaudeEnabled && followed.GeminiWebEnabled && !followed.CodexEnabled && !followed.AntigravityEnabled, "3D에서 켠 서비스 따르기");
+        MonitorSettings.FollowOffice(["--from-3d"], settingsFile);
+        Check(!MonitorSettings.Load(settingsFile).CodexEnabled, "목록이 없으면 설정 유지");
+        MonitorSettings.FollowOffice(["--from-3d", "--services=claude,codex,antigravity,gemini"], settingsFile);
+        Check(MonitorSettings.Load(settingsFile).AntigravityEnabled, "3D의 Antigravity 켜짐 따르기");
         Check(ConnectionForm.CliText(ServiceKind.Antigravity, false).Contains("irm https://antigravity.google/cli/install.ps1 | iex") && ConnectionForm.CliText(ServiceKind.Antigravity, true).Contains("agy update"), "Antigravity 설치·업데이트 글");
     }
 

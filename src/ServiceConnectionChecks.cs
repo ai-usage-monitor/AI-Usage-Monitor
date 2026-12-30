@@ -200,10 +200,10 @@ internal static class ServiceConnectionChecks
         checks.Single(check => check.Text == "Claude").Checked = false;
         assert(codex.Enabled && !claude.Enabled && loginButtons.Count(button => button.Enabled) == 1,
             "화면에서 Claude만 비활성화하면 해당 로그인 버튼과 조회만 중지");
-        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight) && monitor.ClientSize == new Size(320, MonitorForm.RowHeight), "Claude를 끄면 해당 칸이 사라지고 Codex 한 칸으로 창 축소");
+        assert(monitor.DesignSize == new Size(245, MonitorForm.RowHeight) && monitor.ClientSize == new Size(245, MonitorForm.RowHeight), "Claude를 끄면 해당 칸이 사라지고 Codex 한 칸으로 창 축소");
         checks.Single(check => check.Text == "Codex").Checked = false;
         assert(!codex.Enabled && !claude.Enabled && loginButtons.All(button => !button.Enabled), "두 서비스 모두 비활성화 허용");
-        assert(monitor.DesignSize == new Size(290, MonitorForm.RowHeight) && MonitorForm.WithinDesktop(monitor.Bounds), "두 서비스가 꺼져도 작은 안내와 메뉴를 화면 안에 유지");
+        assert(monitor.DesignSize == new Size(312, MonitorForm.RowHeight) && MonitorForm.WithinDesktop(monitor.Bounds), "두 서비스가 꺼져도 작은 안내와 메뉴를 화면 안에 유지");
         using (var screenshot = new Bitmap(monitor.Width, monitor.Height))
         {
             monitor.DrawToBitmap(screenshot, new Rectangle(Point.Empty, monitor.Size));
@@ -211,23 +211,23 @@ internal static class ServiceConnectionChecks
         }
         checks.Single(check => check.Text == "Claude").Checked = true;
         assert(!codex.Enabled && claude.Enabled && loginButtons.Count(button => button.Enabled) == 1, "화면에서 Claude만 다시 활성화 가능");
-        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight) && monitor.ClientSize == new Size(320, MonitorForm.RowHeight), "Codex가 꺼져 있으면 Claude만 한 칸으로 표시");
+        assert(monitor.DesignSize == new Size(245, MonitorForm.RowHeight) && monitor.ClientSize == new Size(245, MonitorForm.RowHeight), "Codex가 꺼져 있으면 Claude만 한 칸으로 표시");
         using (var screenshot = new Bitmap(monitor.Width, monitor.Height))
         {
             monitor.DrawToBitmap(screenshot, new Rectangle(Point.Empty, monitor.Size));
             screenshot.Save(Path.Combine(directory, "Claude만 표시.png"));
         }
         monitor.ToggleLayout();
-        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight), "세로 모드에서도 서비스가 하나면 한 줄 높이 유지");
+        assert(monitor.DesignSize == new Size(245, MonitorForm.RowHeight), "세로 모드에서도 서비스가 하나면 한 줄 높이 유지");
         checks.Single(check => check.Text == "Codex").Checked = true;
-        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight * 2), "세로 모드에서 두 번째 서비스를 켜면 두 줄로 확장");
+        assert(monitor.DesignSize == new Size(245, MonitorForm.RowHeight * 2), "세로 모드에서 두 번째 서비스를 켜면 두 줄로 확장");
         monitor.SetServiceEnabled(codex, false);
-        assert(monitor.DesignSize == new Size(320, MonitorForm.RowHeight), "세로 모드에서 서비스 하나를 끄면 빈 줄 제거");
-        monitor.ClientSize = new Size(256, (int)Math.Round(MonitorForm.RowHeight * .8));
+        assert(monitor.DesignSize == new Size(245, MonitorForm.RowHeight), "세로 모드에서 서비스 하나를 끄면 빈 줄 제거");
+        monitor.ClientSize = new Size(196, (int)Math.Round(MonitorForm.RowHeight * .8));
         monitor.ToggleTools();
-        assert(monitor.ClientSize == new Size(331, (int)Math.Round(MonitorForm.RowHeight * .8)), "작게 조절한 단일 서비스 창에서도 배율 유지하며 메뉴 펼치기");
+        assert(monitor.ClientSize == new Size(271, (int)Math.Round(MonitorForm.RowHeight * .8)), "작게 조절한 단일 서비스 창에서도 배율 유지하며 메뉴 펼치기");
         monitor.ToggleTools();
-        assert(monitor.ClientSize == new Size(256, (int)Math.Round(MonitorForm.RowHeight * .8)), "메뉴를 접으면 기존 축소 배율과 높이 복원");
+        assert(monitor.ClientSize == new Size(196, (int)Math.Round(MonitorForm.RowHeight * .8)), "메뉴를 접으면 기존 축소 배율과 높이 복원");
         using (var screenshot = new Bitmap(dialog.Width, dialog.Height))
         {
             dialog.DrawToBitmap(screenshot, new Rectangle(Point.Empty, dialog.Size));
@@ -276,7 +276,7 @@ internal static class ServiceConnectionChecks
             form.CreateTray();
             assert(singleSet is null && single.Length == 1 && single[0].AccountLabel is null && single[0].DisplayName == "Claude" && single[0].Enabled,
                 "Claude 계정 폴더가 하나면 계정 표시 없이 기존 Claude 한 칸·ClaudeEnabled 사용");
-            assert(form.DesignSize == new Size(610, MonitorForm.RowHeight) && form.TrayServiceTexts.SequenceEqual(new[] { "Codex 활성화", "Claude 활성화" }),
+            assert(form.DesignSize == new Size(438, MonitorForm.RowHeight) && form.TrayServiceTexts.SequenceEqual(new[] { "Codex 활성화", "Claude 활성화" }),
                 "단일 계정의 창 크기와 트레이 활성화 항목은 기존과 동일");
         }
         foreach (var source in single) source.Dispose();
@@ -307,20 +307,19 @@ internal static class ServiceConnectionChecks
                 form.DrawToBitmap(image, new Rectangle(Point.Empty, form.ClientSize));
                 image.Save(Path.Combine(directory, name));
             }
-            assert(form.DesignSize == new Size(290 * 3 + 30, MonitorForm.RowHeight), "두 Claude 계정 가로 배치: 서비스 칸 너비 합만큼 확장");
+            assert(form.DesignSize == new Size(193 * 3 + 52, MonitorForm.RowHeight), "두 Claude 계정 가로 배치: 서비스 칸 너비 합만큼 확장");
             Capture("Claude 2계정 가로.png");
             form.ToggleLayout();
-            assert(form.DesignSize == new Size(320, MonitorForm.RowHeight * 3), "두 Claude 계정 세로 배치: 칸 수만큼 줄 높이 확장");
+            assert(form.DesignSize == new Size(245, MonitorForm.RowHeight * 3), "두 Claude 계정 세로 배치: 칸 수만큼 줄 높이 확장");
             Capture("Claude 2계정 세로.png");
             using (var image = new Bitmap(form.ClientSize.Width, form.ClientSize.Height))
             {
                 form.DrawToBitmap(image, new Rectangle(Point.Empty, form.ClientSize));
-                // Outline rows of the bars: count outline-colored pixels on a row between the short name and the percentage.
-                // (DrawToBitmap renders the half-pixel outline as two blended rows.)
-                int Outline(int row) => Enumerable.Range(103, 93).Count(px => image.GetPixel(px, row) is { R: 87, G: 96, B: 110 } or { R: 82, G: 91, B: 104 });
-                assert(new[] { 9, 19, 30, 40 }.All(row => Outline(MonitorForm.RowHeight + MonitorForm.TopRoom / 2 + row) > 70) && Outline(MonitorForm.RowHeight + MonitorForm.TopRoom / 2 + 24) < 10,
-                    "Fable 없는 계정은 5시간·주간 두 줄");
-                assert(new[] { 6, 14, 21, 29, 36, 44 }.All(row => Outline(MonitorForm.RowHeight * 2 + MonitorForm.TopRoom / 2 + row) > 70) && new[] { 17, 32, 48 }.All(row => Outline(MonitorForm.RowHeight * 2 + MonitorForm.TopRoom / 2 + row) < 10),
+                // Each bar has two grey edges: the runs of rows that are grey along the whole bar.
+                bool Edge(int row) => Enumerable.Range(82, 34).Count(px => image.GetPixel(px, row) is var c && c.R is > 60 and < 190 && Math.Abs(c.R - c.B) < 45) > 28;
+                int Bars(int panel) => Enumerable.Range(panel * MonitorForm.RowHeight + 1, MonitorForm.RowHeight - 2).Count(row => Edge(row) && !Edge(row - 1)) / 2;
+                assert(Bars(0) == 2, "Fable 없는 계정은 5시간·주간 두 줄");
+                assert(Bars(1) == 3,
                     "Fable 있는 계정은 5시간·주간·Fable 세 줄이 칸 안에 잘림 없이 표시");
             }
             form.ToggleLayout();
@@ -334,7 +333,7 @@ internal static class ServiceConnectionChecks
             var checks = dialog.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<CheckBox>().ToArray();
             assert(checks.Select(check => check.Text).SequenceEqual(new[] { "Codex", "Claude · Synth Team", "Claude · Sky" }), "정보 창에 계정별 Claude 행 표시");
             checks[2].Checked = false;
-            assert(claudes[0].Enabled && !claudes[1].Enabled && claudes[0].Data is not null && form.DesignSize == new Size(610, MonitorForm.RowHeight),
+            assert(claudes[0].Enabled && !claudes[1].Enabled && claudes[0].Data is not null && form.DesignSize == new Size(438, MonitorForm.RowHeight),
                 "정보 창에서 한 계정만 끄면 그 칸만 사라지고 다른 계정 표시 유지");
             assert(settings.ClaudeEnabled && settings.ClaudeAccounts?["personal"] == false && !settings.ClaudeAccounts.ContainsKey("team"),
                 "계정 활성화는 폴더 키로 저장하고 기존 ClaudeEnabled는 변경하지 않음");
@@ -344,11 +343,11 @@ internal static class ServiceConnectionChecks
             assert(restored.IsClaudeAccountEnabled("team") && !restored.IsClaudeAccountEnabled("personal"), "계정별 활성화 설정 저장·복원");
             using (var otherCodex = new UsageSource(false, cli))
             using (var reopened = new MonitorForm(otherCodex, claudes[0], false, restored, additionalClaude: claudes.Skip(1).ToArray()))
-                assert(claudes[0].Enabled && !claudes[1].Enabled && reopened.DesignSize == new Size(610, MonitorForm.RowHeight), "복원한 설정으로 꺼진 계정 칸 없이 시작");
+                assert(claudes[0].Enabled && !claudes[1].Enabled && reopened.DesignSize == new Size(438, MonitorForm.RowHeight), "복원한 설정으로 꺼진 계정 칸 없이 시작");
             form.ClickTrayService(2);
             assert(claudes[1].Enabled && settings.ClaudeAccounts!["personal"], "트레이 항목으로 해당 계정만 다시 켜기");
             form.ClickTrayService(1);
-            assert(!claudes[0].Enabled && claudes[1].Enabled && form.DesignSize == new Size(610, MonitorForm.RowHeight), "트레이 항목으로 다른 계정만 끄기");
+            assert(!claudes[0].Enabled && claudes[1].Enabled && form.DesignSize == new Size(438, MonitorForm.RowHeight), "트레이 항목으로 다른 계정만 끄기");
             form.ClickTrayService(1);
             File.WriteAllText(settingsFile, "{\"ClaudeEnabled\":false,\"CodexEnabled\":true}");
             restored = MonitorSettings.Load(settingsFile);

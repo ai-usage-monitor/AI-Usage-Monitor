@@ -33,6 +33,7 @@ internal sealed class ConnectionForm : Form
         }
     }
 
+    private readonly ToolTip limits = new() { AutoPopDelay = 20000 };
     private readonly Font bodyFont = new("맑은 고딕", 10, FontStyle.Regular);
     private readonly UsageSource[] sources;
     private readonly CheckBox[] toggles;
@@ -227,6 +228,9 @@ internal sealed class ConnectionForm : Form
             statuses[index].Text = source.Refreshing ? Lang.T("로그인·사용량 확인 중…", "Checking sign-in and usage…") : Lang.Show(source.Status);
             if (source.Claude && !source.Refreshing && source.Data?.PlanLabel is null && source.Detail is not null)
                 statuses[index].Text += " · " + Lang.Show(source.Detail);
+            string details = MonitorForm.LimitDetails(source.Data);
+            if (limits.GetToolTip(statuses[index]) != details) limits.SetToolTip(statuses[index], details);
+            statuses[index].AccessibleDescription = details.Length == 0 ? null : details;
         }
         foreach (var button in languageButtons) button.Enabled = !SigningIn;
         updating = false;
@@ -359,6 +363,6 @@ internal sealed class ConnectionForm : Form
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (disposing) bodyFont.Dispose();
+        if (disposing) { bodyFont.Dispose(); limits.Dispose(); }
     }
 }

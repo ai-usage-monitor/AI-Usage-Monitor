@@ -140,7 +140,7 @@ internal static class CharacterPointerRegressionChecks
         using (var large = new OrangeWalker(size: 200))
         {
             var box = new Rectangle(new Point(100, 100), form.DesignSize);
-            check(CharacterAttachment.Find(large, form.DesignSize, box, 1, new PointF(615, 125)) is { Mode: CharacterDisplay.Inside },
+            check(CharacterAttachment.Find(large, form.DesignSize, box, 1, new PointF(400, 125)) is { Mode: CharacterDisplay.Inside },
                 "몸 크기와 테두리 거리와 무관하게 커서가 창 안이면 내부 nearest track 선택");
             check(CharacterAttachment.Find(large, form.DesignSize, box, 1, new PointF(80, 80)) is { Mode: CharacterDisplay.Outside } &&
                 CharacterAttachment.Find(large, form.DesignSize, box, 1, new PointF(75, 75)) is null,
